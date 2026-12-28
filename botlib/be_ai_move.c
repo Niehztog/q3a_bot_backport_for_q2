@@ -1780,6 +1780,30 @@ bot_moveresult_t BotFinishTravel_WaterJump(bot_movestate_t *ms, aas_reachability
 	return result;
 } //end of the function BotFinishTravel_WaterJump
 //===========================================================================
+// Q2: true if there is nothing to stand on where a bot comes down that ran off
+// the ledge.  In the air it gets rid of 300 units per second per second
+//
+// Parameter:				hordir		: the way the bot runs
+// Returns:					-
+// Changes Globals:		-
+//===========================================================================
+static int BotRunsPastLanding(aas_reachability_t *reach, vec3_t hordir)
+{
+	float time;
+	vec3_t start, end;
+	aas_trace_t trace;
+
+	if (reach->start[2] <= reach->end[2]) return false;
+	time = sqrt(2 * (reach->start[2] - reach->end[2]) / sv_gravity->value);
+	if (time > 1) time = 1;
+	VectorMA(reach->end, 300 * time - 150 * time * time, hordir, start);
+	start[2] += 16;
+	VectorCopy(start, end);
+	end[2] -= 16 + sv_maxbarrier->value;
+	trace = AAS_TraceClientBBox(start, end, PRESENCE_CROUCH, -1);
+	return !trace.startsolid && trace.fraction >= 1;
+} //end of the function BotRunsPastLanding
+//===========================================================================
 //
 // Parameter:				-
 // Returns:					-
@@ -1825,8 +1849,12 @@ bot_moveresult_t BotTravel_WalkOffLedge(bot_movestate_t *ms, aas_reachability_t 
 	{
 		if (reachhordist < 20)
 		{
+			//Q2: a bot does no more than ten steps of 30 units a second, and can be
+			//over the edge long before the start.  A small landing it comes to slowly
+			if (dist < 128 && !AAS_AreaSwim(reach->areanum) && BotRunsPastLanding(reach, hordir)) dist = 48;
 			if (dist > 64) dist = 64;
 			speed = 400 - (256 - 4 * dist);
+			if (dist <= 48) speed = 100;
 		} //end if
 		else
 		{
