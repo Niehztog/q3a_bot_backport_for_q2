@@ -132,6 +132,40 @@ void CM_StoreBrushes( leafList_t *ll, int nodenum ) {
 
 /*
 =============
+CM_BoxOnPlaneSide
+
+Returns 1 for the front of the plane, 2 for the back and 3 for both.
+q_shared.c has this as BoxOnPlaneSide, but this file is only built into bspc,
+which has another function of that name for another kind of plane
+(brushbsp.c).  With that one a box next to a sloped plane was on any side
+=============
+*/
+static int CM_BoxOnPlaneSide( const vec3_t mins, const vec3_t maxs, const cplane_t *plane ) {
+	int		i, sides;
+	float	front, back;
+
+	if ( plane->type < 3 ) {
+		front = maxs[plane->type];
+		back = mins[plane->type];
+	} else {
+		front = back = 0;
+		for ( i = 0 ; i < 3 ; i++ ) {
+			front += plane->normal[i] * ( plane->normal[i] < 0 ? mins[i] : maxs[i] );
+			back += plane->normal[i] * ( plane->normal[i] < 0 ? maxs[i] : mins[i] );
+		}
+	}
+	sides = 0;
+	if ( front >= plane->dist ) {
+		sides |= 1;
+	}
+	if ( back < plane->dist ) {
+		sides |= 2;
+	}
+	return sides;
+}
+
+/*
+=============
 CM_BoxLeafnums
 
 Fills in a list of all the leafs touched
@@ -150,7 +184,7 @@ void CM_BoxLeafnums_r( leafList_t *ll, int nodenum ) {
 	
 		node = &cm.nodes[nodenum];
 		plane = node->plane;
-		s = BoxOnPlaneSide( ll->bounds[0], ll->bounds[1], plane );
+		s = CM_BoxOnPlaneSide( ll->bounds[0], ll->bounds[1], plane );
 		if (s == 1) {
 			nodenum = node->children[0];
 		} else if (s == 2) {
