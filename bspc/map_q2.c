@@ -796,23 +796,31 @@ void Q2_SetBrushModelNumbers(entity_t *mapent)
 void Q2_BSPBrushToMapBrush(dbrush_t *bspbrush, entity_t *mapent)
 {
 	mapbrush_t *b;
-	int i, k, n;
+	int i, k, n, nocontents;
 	side_t *side, *s2;
 	int planenum;
 	dbrushside_t *bspbrushside;
 	dplane_t *bspplane;
 
 	//Q2 hint/skip brushes are only for VIS optimization and have no
-	//collision.  Skip them entirely — bevel sides on these brushes lack
-	//SURF_HINT, which causes Q2_BrushContents to misclassify them as
-	//CONTENTS_SOLID, creating invisible walls in the AAS.
-	for (n = 0; n < bspbrush->numsides; n++)
+	//collision, which their contents tell: they have none.  Skip them
+	//entirely, bevel sides on these brushes lack SURF_HINT, which causes
+	//Q2_BrushContents to misclassify them as CONTENTS_SOLID, creating
+	//invisible walls in the AAS.  One with contents only has some sides that
+	//nobody sees, like sunken3's ladder.  And a trigger works with the box
+	//around it, whatever its texture: marics107, panzerf and ven_dm4 have
+	//all of their trigger_push in "skip"
+	nocontents = !(bspbrush->contents & ~(CONTENTS_DETAIL|CONTENTS_Q2TRANSLUCENT));
+	if (nocontents && strncmp(ValueForKey(mapent, "classname"), "trigger_", 8))
 	{
-		bspbrushside = &dbrushsides[bspbrush->firstside + n];
-		if (bspbrushside->texinfo > 0 &&
-			(texinfo[bspbrushside->texinfo].flags & (SURF_HINT|SURF_SKIP)))
+		for (n = 0; n < bspbrush->numsides; n++)
 		{
-			return; //hint/skip brush — do not load
+			bspbrushside = &dbrushsides[bspbrush->firstside + n];
+			if (bspbrushside->texinfo > 0 &&
+				(texinfo[bspbrushside->texinfo].flags & (SURF_HINT|SURF_SKIP)))
+			{
+				return; //hint/skip brush, do not load
+			}
 		}
 	}
 
@@ -857,7 +865,7 @@ void Q2_BSPBrushToMapBrush(dbrush_t *bspbrush, entity_t *mapent)
 			side->contents |= CONTENTS_SOLID;
 
 		// hints and skips are never detail, and have no content
-		if (side->surf & (SURF_HINT|SURF_SKIP) )
+		if (nocontents && (side->surf & (SURF_HINT|SURF_SKIP)) )
 		{
 			side->contents = 0;
 			side->surf &= ~CONTENTS_DETAIL;
