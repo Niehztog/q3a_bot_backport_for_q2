@@ -1060,12 +1060,10 @@ qboolean Q2_ParseBSPEntity(int entnum)
 	model = ValueForKey(mapent, "model");
 	if (model && strlen(model))
 	{
-		if (*model != '*')
-		{
-			Error("Q2_ParseBSPEntity: model number without leading *");
-		} //end if
 		//get the model number of this entity (skip the leading *)
-		mapent->modelnum = atoi(&model[1]);
+		//Q2: a point entity can name a model file of its own, as a misc_model or
+		//a weapon with another .md2 does; it has no brushes
+		if (*model == '*') mapent->modelnum = atoi(&model[1]);
 	} //end if
 
 	GetVectorForKey(mapent, "origin", mapent->origin);

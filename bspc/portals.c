@@ -794,6 +794,7 @@ void FloodPortals_r (node_t *node, int dist)
 qboolean PlaceOccupant (node_t *headnode, vec3_t origin, entity_t *occupant)
 {
 	node_t *node;
+	char *cl;
 	vec_t	d;
 	plane_t *plane;
 
@@ -821,6 +822,19 @@ qboolean PlaceOccupant (node_t *headnode, vec3_t origin, entity_t *occupant)
 	if (node->contents & CONTENTS_SOLID) return false;
 	//if the node is already occupied
 	if (node->occupied) return false;
+	//Q2: the entities a server spawns the map with (Q2_LoadEntityFile) never
+	//went through qbsp, and one of dungeon's is outside of the map.  That is no
+	//hole in it, only a spawn point tells
+	if (node->outside)
+	{
+		cl = ValueForKey(occupant, "classname");
+		if (strncmp(cl, "info_player_", 12) || !strcmp(cl, "info_player_intermission"))
+		{
+			Log_Print("WARNING: %s at %1.0f %1.0f %1.0f is outside of the map\n",
+						cl, origin[0], origin[1], origin[2]);
+			return false;
+		} //end if
+	} //end if
 
 	//place the occupant in the first leaf
 	node->occupant = occupant;
@@ -833,6 +847,24 @@ qboolean PlaceOccupant (node_t *headnode, vec3_t origin, entity_t *occupant)
 
 	return true;
 } //end of the function PlaceOccupant
+//===========================================================================
+// turns the occupied marks of a flood from the outside into outside marks
+//
+// Parameter:				-
+// Returns:					-
+// Changes Globals:		-
+//===========================================================================
+void MarkOutside_r(node_t *node)
+{
+	if (node->planenum != PLANENUM_LEAF)
+	{
+		MarkOutside_r(node->children[0]);
+		MarkOutside_r(node->children[1]);
+		return;
+	} //end if
+	node->outside = (node->occupied != 0);
+	node->occupied = 0;
+} //end of the function MarkOutside_r
 //===========================================================================
 // Marks all nodes that can be reached by entites
 //
@@ -853,6 +885,12 @@ qboolean FloodEntities (tree_t *tree)
 	Log_Print("------ FloodEntities -------\n");
 	inside = false;
 	tree->outside_node.occupied = 0;
+	if (create_aas)
+	{
+		FloodPortals(&tree->outside_node);
+		MarkOutside_r(headnode);
+		tree->outside_node.occupied = 0;
+	} //end if
 
 	//start at entity 1 not the world ( = 0)
 	for (i = 1; i < num_entities; i++)

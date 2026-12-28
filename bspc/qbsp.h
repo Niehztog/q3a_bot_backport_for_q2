@@ -166,6 +166,7 @@ typedef struct node_s
 	bspbrush_t		*brushlist;	// fragments of all brushes in this leaf
 	int				contents;	// OR of all brush contents
 	int				occupied;	// 1 or greater can reach entity
+	qboolean			outside;		// open to the outside of the map
 	entity_t			*occupant;	// for leak file testing
 	int				cluster;		// for portalfile writing
 	int				area;			// for areaportals
