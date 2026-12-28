@@ -1220,6 +1220,44 @@ static void Q2_CreateLaserHazards(void)
 	Log_Print("%6d damaging target_laser beams\n", n);
 } //end of the function Q2_CreateLaserHazards
 //===========================================================================
+// Q2: the way a func_door moves to open (g_func.c SP_func_door): its size in
+// that direction without the lip.  The game takes a model 1 larger to all sides
+//===========================================================================
+void Q2_DoorMove(entity_t *mapent, vec3_t move)
+{
+	int i;
+	float distance;
+	vec3_t angles;
+	dmodel_t *model;
+
+	if (ValueForKey(mapent, "angles")[0]) GetVectorForKey(mapent, "angles", angles);
+	else
+	{
+		VectorClear(angles);
+		angles[1] = FloatForKey(mapent, "angle");
+	} //end else
+	VectorClear(move);
+	//straight up and straight down
+	if (!angles[0] && angles[1] == -1 && !angles[2]) move[2] = 1;
+	else if (!angles[0] && angles[1] == -2 && !angles[2]) move[2] = -1;
+	else
+	{
+		move[0] = cos(angles[0] * Q_PI / 180) * cos(angles[1] * Q_PI / 180);
+		move[1] = cos(angles[0] * Q_PI / 180) * sin(angles[1] * Q_PI / 180);
+		move[2] = -sin(angles[0] * Q_PI / 180);
+	} //end else
+	distance = -FloatForKey(mapent, "lip");
+	if (!distance) distance = -8;
+	model = &dmodels[mapent->modelnum];
+	for (i = 0; i < 3; i++)
+	{
+		//no hairline tilt out of the cosine of 90 degrees
+		if (fabs(move[i]) < 0.0001) move[i] = 0;
+		distance += fabs(move[i]) * (model->maxs[i] - model->mins[i] + 2);
+	} //end for
+	VectorScale(move, distance, move);
+} //end of the function Q2_DoorMove
+//===========================================================================
 // Q2: a deathmatch game spawns nothing with spawnflags 2048 (g_spawn.c
 // SpawnEntities), and deathmatch is all the bots play
 //===========================================================================

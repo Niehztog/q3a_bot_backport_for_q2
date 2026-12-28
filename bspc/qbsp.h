@@ -330,6 +330,8 @@ void Q2_LoadMapFile(char *filename);
 void Q2_LoadMapFromBSP(char *filename, int offset, int length);
 //returns true if a func_timer switches the entities with this targetname
 int Q2_TimerSwitched(char *targetname);
+//gives the way a func_door moves to open
+void Q2_DoorMove(entity_t *mapent, vec3_t move);
 
 //=============================================================================
 // map_q1.c

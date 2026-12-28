@@ -487,6 +487,40 @@ int AAS_AlwaysTriggered(char *targetname) {
 	return AAS_AlwaysTriggered_r( targetname );
 }
 //===========================================================================
+// Q2: a door that a trigger_always moves for good as the level starts is as
+// solid as a wall where it ends up.  One that started open does so where it was
+// built, like the floor over waste1's shaft.  The others are where an open door
+// goes: the steps up to boss1's throne and mintro's stairs slide out of each
+// other, and without them the AAS has no way up
+//
+// Parameter:				move	: from where it was built to where it ends up
+// Returns:					false if it is a door like any other
+// Changes Globals:		-
+//===========================================================================
+static int AAS_DoorMovedForGood(entity_t *mapent, vec3_t move)
+{
+	int i, spawnflags, numusers;
+	char *targetname;
+
+	VectorClear(move);
+	if (loadedmaptype != MAPTYPE_QUAKE2) return false;
+	spawnflags = atoi(ValueForKey(mapent, "spawnflags"));
+	targetname = ValueForKey(mapent, "targetname");
+	if (FloatForKey(mapent, "wait") != -1)
+	{
+		//a toggled door stays until the next use as well
+		if (!(spawnflags & DOOR_TOGGLE)) return false;
+		for (numusers = i = 0; i < num_entities; i++)
+		{
+			if (!strcmp(ValueForKey(&entities[i], "target"), targetname)) numusers++;
+		} //end for
+		if (numusers != 1) return false;
+	} //end if
+	if (!AAS_AlwaysTriggered(targetname)) return false;
+	if (!(spawnflags & DOOR_START_OPEN)) Q2_DoorMove(mapent, move);
+	return true;
+} //end of the function AAS_DoorMovedForGood
+//===========================================================================
 //
 // Parameter:				-
 // Returns:					-
@@ -685,6 +719,7 @@ void AAS_PositionBrush(entity_t *mapent, mapbrush_t *brush)
 	float newdist;
 	int i, notteam;
 	char *model;
+	vec3_t move;
 
 	if (!strcmp(ValueForKey(mapent, "classname"), "func_door_rotating"))
 	{
@@ -737,6 +772,17 @@ void AAS_PositionBrush(entity_t *mapent, mapbrush_t *brush)
 			//set teleporter contents
 			brush->contents = CONTENTS_TELEPORTER;
 			//Log_Print("found trigger_teleport teleporter brush\n");
+		} //end if
+		else if (!strcmp("func_door", ValueForKey(mapent, "classname")) &&
+				AAS_DoorMovedForGood(mapent, move))
+		{
+			for (i = 0; i < brush->numsides; i++)
+			{
+				s = &brush->original_sides[i];
+				newdist = mapplanes[s->planenum].dist +
+						DotProduct(mapplanes[s->planenum].normal, move);
+				s->planenum = FindFloatPlane(mapplanes[s->planenum].normal, newdist);
+			} //end for
 		} //end if
 		else if (!strcmp("func_door", ValueForKey(mapent, "classname")))
 		{
