@@ -3929,6 +3929,7 @@ int BotFuncDoorActivateGoal(bot_state_t *bs, int bspent, bot_activategoal_t *act
 	int modelindex, entitynum;
 	char model[MAX_INFO_STRING];
 	vec3_t mins, maxs, origin;
+	bsp_trace_t bsptrace;
 
 	//shoot at the shootable door
 	trap_AAS_ValueForBSPEpairKey(bspent, "model", model, sizeof(model));
@@ -3941,6 +3942,11 @@ int BotFuncDoorActivateGoal(bot_state_t *bs, int bspent, bot_activategoal_t *act
 	//door origin
 	VectorAdd(mins, maxs, origin);
 	VectorScale(origin, 0.5, origin);
+	//the bot shoots from where it is, so a door further along its route that
+	//it can't see yet has to wait until the bot gets there
+	BotAI_Trace(&bsptrace, bs->eye, NULL, NULL, origin, bs->entitynum, MASK_SHOT);
+	if (bsptrace.fraction < 1.0 && bsptrace.ent != entitynum)
+		return false;
 	VectorCopy(origin, activategoal->target);
 	activategoal->shoot = true;
 	//
@@ -4187,7 +4193,8 @@ int BotGetActivateGoal(bot_state_t *bs, int entitynum, bot_activategoal_t *activ
 		if (trap_AAS_FloatForBSPEpairKey(ent, "health", &health)) {
 			//if the door has health then the door must be shot to open
 			if (health) {
-				BotFuncDoorActivateGoal(bs, ent, activategoal);
+				if (!BotFuncDoorActivateGoal(bs, ent, activategoal))
+					return 0;
 				return ent;
 			}
 		}
@@ -4206,6 +4213,32 @@ int BotGetActivateGoal(bot_state_t *bs, int entitynum, bot_activategoal_t *activ
 		// store all the areas the door is in, those with reachabilities first
 		BotStoreDoorAreas(ent, true, activategoal);
 		BotStoreDoorAreas(ent, false, activategoal);
+	}
+	// Q2: a func_door_secret opens when it is shot, unless it is left to others
+	// to use it (g_func.c SP_func_door_secret, Gladiator's BotEntityToActivate),
+	// and a func_door_rotating with health does as a func_door
+	if (!strcmp(classname, "func_door_secret") || !strcmp(classname, "func_door_rotating")) {
+		trap_AAS_IntForBSPEpairKey(ent, "spawnflags", &spawnflags);
+		trap_AAS_FloatForBSPEpairKey(ent, "health", &health);
+		if (!strcmp(classname, "func_door_secret")) {
+			if ((spawnflags & 1) || !trap_AAS_ValueForBSPEpairKey(ent, "targetname", target, sizeof(target)))
+				health = 1;
+		}
+		// if the rotating door starts open then just wait for the door to return
+		else if (spawnflags & 1) {
+			health = 0;
+		}
+		if (health) {
+			if (!trap_AAS_VectorForBSPEpairKey(ent, "origin", origin)) {
+				VectorClear(origin);
+			}
+			// if the door is open or opening already
+			if (!VectorCompare(origin, entinfo.origin) || !VectorCompare(vec3_origin, entinfo.angles))
+				return 0;
+			if (!BotFuncDoorActivateGoal(bs, ent, activategoal))
+				return 0;
+			return ent;
+		}
 	}
 	// if the bot is blocked by or standing on top of a button
 	if (!strcmp(classname, "func_button")) {
@@ -4325,6 +4358,7 @@ int BotGoForActivateGoal(bot_state_t *bs, bot_activategoal_t *activategoal) {
 	activategoal->start_time = FloatTime();
 	BotEntityInfo(activategoal->goal.entitynum, &activateinfo);
 	VectorCopy(activateinfo.origin, activategoal->origin);
+	VectorCopy(activateinfo.angles, activategoal->angles);
 	//
 	if (BotPushOntoActivateGoalStack(bs, activategoal)) {
 		// enter the activate entity AI node

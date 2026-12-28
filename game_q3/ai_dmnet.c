@@ -1312,7 +1312,9 @@ int BotSelectActivateWeapon(bot_state_t *bs) {
 	else if (bs->inventory[INVENTORY_BFG10K] > 0 && bs->inventory[INVENTORY_BFGAMMO] > 0)
 		return WEAPONINDEX_BFG;
 	else {
-		return -1;
+		// Q2: a player starts with the Blaster, which needs no ammo, where Q3
+		// hands out a machinegun.  Gladiator always opened doors with it
+		return WEAPONINDEX_BLASTER;
 	}
 }
 
@@ -1506,7 +1508,8 @@ int AINode_Seek_ActivateEntity(bot_state_t *bs) {
 		// get the entity info of the entity the bot is shooting at
 		BotEntityInfo(goal->entitynum, &entinfo);
 		// if the entity the bot shoots at moved
-		if (!VectorCompare(bs->activatestack->origin, entinfo.origin)) {
+		if (!VectorCompare(bs->activatestack->origin, entinfo.origin) ||
+			!VectorCompare(bs->activatestack->angles, entinfo.angles)) {
 #ifdef DEBUG
 			BotAI_Print(PRT_MESSAGE, "hit shootable button or trigger\n");
 #endif //DEBUG

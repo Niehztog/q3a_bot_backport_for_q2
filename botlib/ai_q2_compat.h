@@ -220,6 +220,7 @@ typedef enum {
  * characteristic was looked up for the wrong weapon. Weapons with no Q2
  * counterpart get numbers weapons.c does not use. */
 #define WP_NONE				0
+#define WP_BLASTER			1
 #define WP_GAUNTLET			18
 #define WP_MACHINEGUN		4
 #define WP_SHOTGUN			2
@@ -458,6 +459,7 @@ typedef struct bot_settings_s {
  * (Q3's own inv.h defines them equal to the WP_* values) -- not inventory
  * slots, which is what they used to be here (the Machinegun then selected
  * weapon 10, the Railgun). */
+#define WEAPONINDEX_BLASTER				WP_BLASTER
 #define WEAPONINDEX_MACHINEGUN			WP_MACHINEGUN
 #define WEAPONINDEX_SHOTGUN				WP_SHOTGUN
 #define WEAPONINDEX_GRENADE_LAUNCHER	WP_GRENADE_LAUNCHER

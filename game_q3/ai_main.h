@@ -112,6 +112,7 @@ typedef struct bot_activategoal_s
 	int weapon;								//weapon to be used for activation
 	vec3_t target;							//target to shoot at to activate something
 	vec3_t origin;							//origin of the blocking entity to activate
+	vec3_t angles;							//and its angles, a func_door_rotating turns
 	int areas[MAX_ACTIVATEAREAS];			//routing areas disabled by blocking entity
 	int numareas;							//number of disabled routing areas
 	int areasdisabled;						//true if the areas are disabled for the routing
