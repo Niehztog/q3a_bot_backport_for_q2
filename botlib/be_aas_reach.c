@@ -630,6 +630,19 @@ float AAS_FallDelta(float distance)
 	return delta * delta * 0.0001;
 } //end of the function AAS_FallDelta
 //===========================================================================
+// Q2: true if nobody survives the fall.  P_FallingDamage takes (delta - 30) / 2
+// health, where Quake III never takes more than 10
+//
+// Parameter:			areanum		: area the fall ends in
+// Returns:				-
+// Changes Globals:		-
+//===========================================================================
+static int AAS_DeadlyFall(int areanum, float distance)
+{
+	if (AAS_AreaSwim(areanum) || AAS_AreaJumpPad(areanum) || AAS_AreaTeleporter(areanum)) return false;
+	return (AAS_FallDelta(distance) - 30) / 2 >= 100;
+} //end of the function AAS_DeadlyFall
+//===========================================================================
 //
 // Parameter:			-
 // Returns:				-
@@ -1116,7 +1129,8 @@ int AAS_Reachability_WalkFaceAdjacent(int area1num, int area2num)
 	{
 		//area2 is lower — walk off ledge
 		float falldist = -zdiff;
-		if (!aassettings.rs_maxfallheight || falldist < aassettings.rs_maxfallheight)
+		if ((!aassettings.rs_maxfallheight || falldist < aassettings.rs_maxfallheight) &&
+			!AAS_DeadlyFall(area2num, falldist))
 		{
 			lreach = AAS_AllocReachability();
 			if (!lreach) return false;
@@ -1786,7 +1800,8 @@ int AAS_Reachability_Step_Barrier_WaterJump_WalkOffLedge(int area1num, int area2
 				return true;
 			} //end if
 			// if no maximum fall height set or less than the max
-			if (!aassettings.rs_maxfallheight || fabs(ground_bestdist) < aassettings.rs_maxfallheight) {
+			if ((!aassettings.rs_maxfallheight || fabs(ground_bestdist) < aassettings.rs_maxfallheight) &&
+				!AAS_DeadlyFall(area2num, ground_bestdist)) {
 				//trace a bounding box vertically to check for solids
 				VectorMA(ground_bestend, INSIDEUNITS, ground_bestnormal, ground_bestend);
 				VectorCopy(ground_bestend, start);
@@ -5152,7 +5167,9 @@ void AAS_Reachability_WalkOffLedge(int areanum)
 	aas_edge_t *edge;
 	aas_plane_t *plane;
 	vec_t *v1, *v2;
-	vec3_t sharededgevec, mid, dir, testend, points[10];
+	float floorheight;
+	vec3_t sharededgevec, mid, dir, testend, points[10], velocity;
+	aas_clientmove_t move;
 	aas_lreachability_t *lreach;
 	aas_trace_t trace;
 
@@ -5286,6 +5303,20 @@ void AAS_Reachability_WalkOffLedge(int areanum)
 							//Log_Write("area %d, reach area %d: lava or slime\r\n", areanum, reachareanum);
 							break;
 						} //end if
+						//the wall below can lean out, too steep to stand on: whoever walks
+						//over the edge slides down.  Not where that ends in lava or in
+						//nothing for somebody at full speed, as at bfgarena2's towers
+						if (!AAS_AreaSwim(reachareanum) && !AAS_AreaTeleporter(reachareanum) &&
+							AAS_AreaFloorHeight(reachareanum, trace.endpos, &floorheight) &&
+							trace.endpos[2] - floorheight > aassettings.phys_maxstep)
+						{
+							VectorScale(dir, aassettings.phys_maxwalkvelocity, velocity);
+							AAS_PredictClientMovement(&move, -1, mid, PRESENCE_NORMAL, false,
+									velocity, vec3_origin, 0, 60, 0.1f,
+									SE_HITGROUND|SE_ENTERWATER|SE_ENTERSLIME|
+									SE_ENTERLAVA|SE_TOUCHTELEPORTER, 0, false);
+							if (!move.stopevent || (move.stopevent & (SE_ENTERSLIME|SE_ENTERLAVA))) break;
+						} //end if
 						//if not going through a cluster portal
 						if (AAS_AreaTeleporter(reachareanum)) VectorCopy(trace.endpos, testend);
 						numareas = AAS_TraceAreas(mid, testend, areas, NULL, ARRAY_LEN(areas));
@@ -5297,6 +5328,7 @@ void AAS_Reachability_WalkOffLedge(int areanum)
 						// if a maximum fall height is set and the bot would fall down further
 						if (aassettings.rs_maxfallheight && fabs(mid[2] - trace.endpos[2]) > aassettings.rs_maxfallheight)
 							break;
+						if (AAS_DeadlyFall(reachareanum, mid[2] - trace.endpos[2])) break;
 						//
 						lreach = AAS_AllocReachability();
 						if (!lreach) break;
