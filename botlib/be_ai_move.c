@@ -837,6 +837,99 @@ int BotGetReachabilityToGoal(vec3_t origin, int areanum,
 	return bestreachnum;
 } //end of the function BotGetReachabilityToGoal
 //===========================================================================
+// Q2: the height a bot in the air gets to, below any ceiling, or the one that
+// it would have fallen from
+//
+// Parameter:				-
+// Returns:					-
+// Changes Globals:		-
+//===========================================================================
+static float BotAirTop(bot_movestate_t *ms)
+{
+	vec3_t top;
+	aas_trace_t trace;
+
+	VectorCopy(ms->origin, top);
+	top[2] += ms->velocity[2] * ms->velocity[2] / (2 * sv_gravity->value);
+	if (ms->velocity[2] <= 0) return top[2];
+	trace = AAS_TraceClientBBox(ms->origin, top, PRESENCE_CROUCH, -1);
+	return trace.startsolid ? top[2] : trace.endpos[2];
+} //end of the function BotAirTop
+//===========================================================================
+// Q2: true if a bot in the air can steer to the spot, with the 300 units per
+// second per second it has there.  bspc's AAS_TestPushGoal has it the same way
+//
+// Parameter:				top		: as BotAirTop has it
+// Returns:					-
+// Changes Globals:		-
+//===========================================================================
+static int BotInAirReach(bot_movestate_t *ms, float top, vec3_t goal)
+{
+	float time, speed;
+	vec3_t dir;
+
+	if (goal[2] > top) return false;
+	//up to the top and down to the goal
+	speed = ms->velocity[2] * ms->velocity[2] - 2 * sv_gravity->value * (top - ms->origin[2]);
+	time = (ms->velocity[2] - (speed > 0 ? sqrt(speed) : 0)) / sv_gravity->value;
+	time += sqrt(2 * (top - goal[2]) / sv_gravity->value);
+	if (time <= 0) return false;
+	//
+	VectorSubtract(goal, ms->origin, dir);
+	VectorMA(dir, -time, ms->velocity, dir);
+	dir[2] = 0;
+	return VectorLength(dir) <= 300 * (time > 1 ? time - 0.5 : 0.5 * time * time);
+} //end of the function BotInAirReach
+//===========================================================================
+// Q2: the way up that a bot takes from a jump pad that threw it into the air.
+// Quake III asks for a goal that jump pads alone lead to, and takes the last
+// reachability of the jump pad when there is none, which is nearly always.  Its
+// maps have few jump pads with more than one.  On chop that was the one back
+// down beside the jump pad, whatever the bot was after
+//
+// Parameter:			origin		: where the jump pad caught the bot
+//						areanum		: the area of the jump pad
+// Returns:				the reachability that gets the bot to its goal fastest, or
+//						away from the jump pad if the goal is out of reach.  0 if
+//						the jump pad has none
+// Changes Globals:		-
+//===========================================================================
+int BotJumpPadReachability(bot_movestate_t *ms, vec3_t origin, int areanum, bot_goal_t *goal, int travelflags)
+{
+	int i, t, besttime, bestreachnum, reachnum;
+	float top;
+	aas_reachability_t reach;
+
+	top = BotAirTop(ms);
+	besttime = 0;
+	bestreachnum = 0;
+	for (reachnum = AAS_NextAreaReachability(areanum, 0); reachnum;
+		reachnum = AAS_NextAreaReachability(areanum, reachnum))
+	{
+		AAS_ReachabilityFromNum(reachnum, &reach);
+		if ((reach.traveltype & TRAVELTYPE_MASK) != TRAVEL_JUMPPAD) continue;
+		//
+		t = AAS_AreaTravelTimeToGoalArea(reach.areanum, reach.end, goal->areanum, travelflags);
+		if (!t) t = 200000;
+		//the bot tried this one over and over
+		for (i = 0; i < MAX_AVOIDREACH; i++)
+		{
+			if (ms->avoidreach[i] == reachnum && ms->avoidreachtimes[i] >= AAS_Time() &&
+				ms->avoidreachtries[i] > AVOIDREACH_TRIES) t += 100000;
+		} //end for
+		//not from here: next to it there may be no ground for a long way down
+		if (!BotInAirReach(ms, top, reach.end)) t += 50000;
+		//the jump pad can be large, and the bot nowhere near the start
+		t += reach.traveltime + AAS_AreaTravelTime(areanum, origin, reach.start);
+		if (!besttime || t < besttime)
+		{
+			besttime = t;
+			bestreachnum = reachnum;
+		} //end if
+	} //end for
+	return bestreachnum;
+} //end of the function BotJumpPadReachability
+//===========================================================================
 //
 // Parameter:				-
 // Returns:					-
@@ -3873,33 +3966,17 @@ void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, in
 			{
 				//botimport.Print(PRT_MESSAGE, "client %d used a jumppad without knowing, area %d\n", ms->client, areas[i]);
 				foundjumppad = true;
-				lastreachnum = BotGetReachabilityToGoal(end, areas[i],
-							ms->lastgoalareanum, ms->lastareanum,
-							ms->avoidreach, ms->avoidreachtimes, ms->avoidreachtries,
-							goal, TFL_JUMPPAD, ms->avoidspots, ms->numavoidspots, NULL);
+				lastreachnum = BotJumpPadReachability(ms, end, areas[i], goal, travelflags);
 				if (lastreachnum)
 				{
+					//botimport.Print(PRT_MESSAGE, "found jumppad reachability\n");
+#ifdef AVOIDREACH
+					if (ms->lastreachnum != lastreachnum) BotAddToAvoidReach(ms, lastreachnum, AVOIDREACH_TIME);
+#endif //AVOIDREACH
 					ms->lastreachnum = lastreachnum;
 					ms->lastareanum = areas[i];
-					//botimport.Print(PRT_MESSAGE, "found jumppad reachability\n");
 					break;
 				} //end if
-				else
-				{
-					for (lastreachnum = AAS_NextAreaReachability(areas[i], 0); lastreachnum;
-						lastreachnum = AAS_NextAreaReachability(areas[i], lastreachnum))
-					{
-						//get the reachability from the number
-						AAS_ReachabilityFromNum(lastreachnum, &reach);
-						if ((reach.traveltype & TRAVELTYPE_MASK) == TRAVEL_JUMPPAD)
-						{
-							ms->lastreachnum = lastreachnum;
-							ms->lastareanum = areas[i];
-							//botimport.Print(PRT_MESSAGE, "found jumppad reachability hard!!\n");
-						} //end if
-					} //end for
-					if (lastreachnum) break;
-				} //end else
 			} //end if
 		} //end for
 		if (botDeveloper)
