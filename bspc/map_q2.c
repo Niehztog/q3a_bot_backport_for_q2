@@ -895,9 +895,15 @@ void Q2_BSPBrushToMapBrush(dbrush_t *bspbrush, entity_t *mapent)
 			}
 			if ( s2->planenum == (planenum^1) )
 			{
-				Log_Print("Entity %i, Brush %i: mirrored plane\n"
+				//between a plane and its mirror there is no volume.  Without
+				//one of the two sides the brush would have no end that way:
+				//marics44's sheet, 16384 units square, filled the map from
+				//there down, spawn points and all
+				Log_Print("Entity %i, Brush %i: mirrored plane, brush skipped\n"
 					, b->entitynum, b->brushnum);
-				break;
+				nummapbrushsides -= b->numsides;
+				b->numsides = 0;
+				return;
 			}
 		}
 		if (k != b->numsides)
