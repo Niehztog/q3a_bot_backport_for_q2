@@ -95,6 +95,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define AREA_LIQUID					4		//area contains a liquid
 #define AREA_DISABLED				8		//area is disabled for routing when set
 #define AREA_BRIDGE					16		//area ontop of a bridge
+#define AREA_DEADEND				32		//Q2: no way back to a spawn point, set at map load
 
 //aas file header lumps
 #define AAS_LUMPS					14

@@ -2105,6 +2105,179 @@ static void AAS_MarkReachableAreas(int areanum, int travelflags, byte *reached, 
 	} //end while
 } //end of the function AAS_MarkReachableAreas
 //===========================================================================
+// Q2: marks the areas there is a way into from the given ones, and those there
+// is a way back from.  Where that says most of what was reached is a dead end
+// it is none: there are ways the AAS file does not know, or everybody starts on
+// a ledge above the place
+//
+// Parameter:			homeareas		: areas of the spawn points
+//						homearenas		: the arenas those are in
+//						arena			: the arena whose spawn points to take
+//						numhomeareas	: number of all spawn points
+//						reached			: set for the areas there is a way into
+//						wayback			: set for those there is a way back from
+//						queue			: room for all areas
+// Returns:				false if it says so
+// Changes Globals:		-
+//===========================================================================
+static int AAS_MarkWaysBack(int *homeareas, int *homearenas, int arena, int numhomeareas,
+							byte *reached, byte *wayback, int *queue)
+{
+	int i, head, tail, numreached, numdeadends;
+	aas_reversedlink_t *revlink;
+	aas_reachability_t *reach;
+
+	//the areas there is a way into
+	for (i = 0; i < numhomeareas; i++)
+	{
+		if (homearenas[i] != arena || reached[homeareas[i]]) continue;
+		AAS_MarkReachableAreas(homeareas[i], TFL_DEFAULT, reached, queue);
+	} //end for
+	//the areas there is a way back from
+	tail = 0;
+	for (i = 0; i < numhomeareas; i++)
+	{
+		if (homearenas[i] != arena || wayback[homeareas[i]]) continue;
+		wayback[homeareas[i]] = true;
+		queue[tail++] = homeareas[i];
+	} //end for
+	for (head = 0; head < tail; head++)
+	{
+		//no route goes through this area
+		if (AAS_AreaContentsTravelFlags_inline(queue[head]) & ~(TFL_DEFAULT|TFL_DONOTENTER)) continue;
+		//
+		for (revlink = aasworld.reversedreachability[queue[head]].first; revlink; revlink = revlink->next)
+		{
+			if (wayback[revlink->areanum]) continue;
+			reach = &aasworld.reachability[revlink->linknum];
+			if (AAS_TravelFlagForType_inline(reach->traveltype) & ~(TFL_DEFAULT)) continue;
+			wayback[revlink->areanum] = true;
+			queue[tail++] = revlink->areanum;
+		} //end for
+	} //end for
+	//
+	numreached = 0;
+	numdeadends = 0;
+	for (i = 1; i < aasworld.numareas; i++)
+	{
+		if (!reached[i]) continue;
+		numreached++;
+		if (!wayback[i]) numdeadends++;
+	} //end for
+	if (numdeadends * 2 <= numreached) return true;
+	botimport.Print(PRT_WARNING, "%d of %d areas have no way back, not closing any\n", numdeadends, numreached);
+	return false;
+} //end of the function AAS_MarkWaysBack
+//===========================================================================
+// Q2: marks every area without a way back to one of the given areas as a dead
+// end, and closes the reachabilities that lead into one.
+// Nobody made a Quake II map with bots in mind, so the AAS file knows ways into
+// places it knows no way out of: out of the harbour pools of pier2 the crates
+// lead that float on func_trains.  A bot that got in stayed for the rest of the
+// level.  Now no route leads there, and one that falls in can tell.
+// Some spawn points are in such a place themselves, one of bunk1's twelve in a
+// room that only a lift leads out of.  Those that lead to less than a third of
+// all of them do not count.
+// Rocket Arena maps have up to eleven arenas without a way from one to another,
+// and whoever is in one stays there.  Each has its own dead ends, and all of its
+// spawn points count: who is put somewhere by the game has a fight there
+//
+// Parameter:			homeareas		: areas of the spawn points
+//						homearenas		: the arenas those are in, NULL without
+//						numhomeareas	: number of those
+// Returns:				number of dead ends there was a way into
+// Changes Globals:		aasworld.areasettings, aasworld.reachability
+//===========================================================================
+int AAS_CloseDeadEnds(int *homeareas, int *homearenas, int numhomeareas)
+{
+	int i, j, num, numcutoff, numdeadends, *queue, *arenas;
+	byte *reached, *wayback, *nodeadend, *entered;
+	aas_areasettings_t *settings;
+	aas_reachability_t *reach;
+
+	if (!aasworld.initialized || numhomeareas <= 0) return 0;
+	queue = (int *) GetClearedMemory(aasworld.numareas * (sizeof(int) + 4 * sizeof(byte)) +
+									numhomeareas * sizeof(int));
+	arenas = queue + aasworld.numareas;
+	reached = (byte *) (arenas + numhomeareas);
+	wayback = reached + aasworld.numareas;
+	entered = wayback + aasworld.numareas;
+	nodeadend = entered + aasworld.numareas;
+	if (homearenas)
+	{
+		for (i = 0; i < numhomeareas; i++)
+		{
+			for (j = 0; j < i && homearenas[j] != homearenas[i]; j++) ;
+			if (j < i) continue;
+			Com_Memset(reached, 0, aasworld.numareas);
+			Com_Memset(wayback, 0, aasworld.numareas);
+			num = AAS_MarkWaysBack(homeareas, homearenas, homearenas[i], numhomeareas, reached, wayback, queue);
+			for (j = 1; j < aasworld.numareas; j++)
+			{
+				entered[j] |= reached[j];
+				nodeadend[j] |= wayback[j] || (!num && reached[j]);
+			} //end for
+		} //end for
+	} //end if
+	else
+	{
+		//the spawn points that lead to less than a third of them are left out, as
+		//if they were in another arena
+		numcutoff = 0;
+		for (i = 0; i < numhomeareas; i++)
+		{
+			Com_Memset(reached, 0, aasworld.numareas);
+			AAS_MarkReachableAreas(homeareas[i], TFL_DEFAULT, reached, queue);
+			for (num = j = 0; j < numhomeareas; j++)
+			{
+				if (reached[homeareas[j]]) num++;
+			} //end for
+			arenas[i] = (num * 3 < numhomeareas);
+			numcutoff += arenas[i];
+		} //end for
+		if (numcutoff)
+		{
+			botimport.Print(PRT_MESSAGE, "%d of %d spawn points are cut off from the others\n", numcutoff, numhomeareas);
+			//a map in several parts
+			if (numcutoff >= numhomeareas) Com_Memset(arenas, 0, numhomeareas * sizeof(int));
+		} //end if
+		if (!AAS_MarkWaysBack(homeareas, arenas, 0, numhomeareas, entered, nodeadend, queue))
+		{
+			FreeMemory(queue);
+			return 0;
+		} //end if
+	} //end else
+	//
+	numdeadends = 0;
+	for (i = 1; i < aasworld.numareas; i++)
+	{
+		settings = &aasworld.areasettings[i];
+		if (!nodeadend[i])
+		{
+			settings->areaflags |= AREA_DEADEND;
+			if (entered[i]) numdeadends++;
+			continue;
+		} //end if
+		for (j = 0; j < settings->numreachableareas; j++)
+		{
+			reach = &aasworld.reachability[settings->firstreachablearea + j];
+			if (reach->areanum > 0 && !nodeadend[reach->areanum]) reach->traveltype = TRAVEL_INVALID;
+		} //end for
+	} //end for
+	FreeMemory(queue);
+	return numdeadends;
+} //end of the function AAS_CloseDeadEnds
+//===========================================================================
+//
+// Parameter:			-
+// Returns:				-
+// Changes Globals:		-
+//===========================================================================
+int AAS_AreaDeadEnd(int areanum)
+{
+	return (aasworld.areasettings[areanum].areaflags & AREA_DEADEND) != 0;
+} //end of the function AAS_AreaDeadEnd
+//===========================================================================
 //
 // Parameter:			-
 // Returns:				-

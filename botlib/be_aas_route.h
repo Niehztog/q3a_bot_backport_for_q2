@@ -53,6 +53,10 @@ int AAS_NextAreaReachability(int areanum, int reachnum);
 void AAS_ReachabilityFromNum(int num, struct aas_reachability_s *reach);
 //returns a random goal area and goal origin
 int AAS_RandomGoalArea(int areanum, int travelflags, int *goalareanum, vec3_t goalorigin);
+//marks the areas without a way back to the spawn points and closes the links into them
+int AAS_CloseDeadEnds(int *homeareas, int *homearenas, int numhomeareas);
+//returns true if there is no way back from the area
+int AAS_AreaDeadEnd(int areanum);
 //enable or disable an area for routing
 int AAS_EnableRoutingArea(int areanum, int enable);
 //returns the travel time within the given area from start to end

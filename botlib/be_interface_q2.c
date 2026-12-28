@@ -71,6 +71,9 @@ extern float    AAS_Time(void);
 extern int      AAS_StartFrame(float time);
 extern int      AAS_Initialized(void);
 extern void     AAS_CleanEntityString(char *string);
+extern int      AAS_Swimming(vec3_t origin);
+extern int      BotFuzzyPointReachabilityArea(vec3_t origin);
+extern int      BotOnRide(int movestate, vec3_t origin, int entnum);
 extern void     AAS_ShowArea(int areanum, int groundfacesonly);
 extern void     AAS_ShowReachableAreas(int areanum);
 extern void     AAS_ShowReachability(aas_reachability_t *reach);
@@ -223,6 +226,14 @@ extern int maxclients;
  * walking in while it has no enemy -- see Q2BotAI. */
 #define Q2_ROAM_VIEW_MAXDEVIATION 45.0f
 
+/* Seconds a bot stays in a place without a way back before it tries to walk
+ * straight out, and before it gives up. */
+#define Q2_WALKOUT_TIME  1.0f
+#define Q2_DEADEND_TIME 20.0f
+
+/* Seconds a bot stays on one spot before it counts as wedged in. */
+#define Q2_WEDGED_TIME 10.0f
+
 /* How often Q2BotAI repeats a "use" while a thrown weapon the AI did not
  * choose is still in hand: a switch first plays the old weapon's drop and
  * the new one's raise animation. */
@@ -283,6 +294,9 @@ static float q2_lastweapontime[MAX_CLIENTS];
 /* The Q2 pm_flags of each bot's previous update, for the teleport edge in
  * Q2BotUpdateClient. */
 static byte  q2_lastpmflags[MAX_CLIENTS];
+static float q2_waybacktime[MAX_CLIENTS];   /* last seen with a way back */
+static vec3_t q2_restorigin[MAX_CLIENTS];   /* see Q2BotLeaveDeadEnd */
+static float q2_resttime[MAX_CLIENTS];
 
 /* Per bot, the view model's frame of its last update and whether its last
  * input held fire, for Q2_BotRocketJumpReady. */
@@ -1490,6 +1504,44 @@ static void Q2UpdateGametypeLibVar(void)
  * below already receives the real mapname as an argument every map load. */
 char q2_cached_mapname[64] = "";
 
+/* The places bots spawn in, which is where every way back leads. As the game
+ * does, fall back on the single player start where a map has no other. In
+ * Rocket Arena a player only spawns in his arena (game_q2/g_arena.c). */
+static void Q2_CloseDeadEnds(void)
+{
+    int    homeareas[256], homearenas[256];
+    int    ent, areanum, deathmatch, numhomeareas = 0, numdeadends;
+    char   classname[64];
+    vec3_t origin;
+
+    for (deathmatch = 1; deathmatch >= 0 && !numhomeareas; deathmatch--) {
+        for (ent = AAS_NextBSPEntity(0); ent; ent = AAS_NextBSPEntity(ent)) {
+            if (numhomeareas >= (int)(sizeof(homeareas) / sizeof(homeareas[0])))
+                break;
+            if (!AAS_ValueForBSPEpairKey(ent, "classname", classname, sizeof(classname)))
+                continue;
+            if (deathmatch ? strcmp(classname, "info_player_deathmatch") &&
+                             strcmp(classname, "info_player_team1") &&
+                             strcmp(classname, "info_player_team2")
+                           : strcmp(classname, "info_player_start"))
+                continue;
+            if (!AAS_VectorForBSPEpairKey(ent, "origin", origin))
+                continue;
+            origin[2] += 9;     /* as PutClientInServer, off the floor */
+            areanum = BotFuzzyPointReachabilityArea(origin);
+            if (areanum <= 0)
+                continue;
+            AAS_IntForBSPEpairKey(ent, "arena", &homearenas[numhomeareas]);
+            homeareas[numhomeareas++] = areanum;
+        }
+    }
+    numdeadends = AAS_CloseDeadEnds(homeareas, LibVarGetValue("ra") ? homearenas : NULL,
+                                    numhomeareas);
+    if (numdeadends)
+        botimport.Print(PRT_MESSAGE, "Q2Adapt: closed the ways into %d areas "
+                        "without a way back\n", numdeadends);
+}
+
 static int Q2BotLoadMap(char *mapname, int nummodelindexes, char *modelindex[],
                          int soundindexes, char *soundindex[],
                          int imageindexes, char *imageindex[])
@@ -1556,6 +1608,8 @@ static int Q2BotLoadMap(char *mapname, int nummodelindexes, char *modelindex[],
                     "BotLoadMap: AAS did not finish initializing after %d warmup frames\n",
                     warmup);
             }
+            /* before the first route is looked for */
+            Q2_CloseDeadEnds();
         }
 
         /* --- Real Q3's BotAILoadMap (game_q3/ai_main.c) equivalent ---
@@ -1655,6 +1709,7 @@ static int Q2BotSetupClient(int client, q2_bot_settings_t *settings)
     q2_lastweaponcmd[client] = 0;
     q2_lastweapontime[client] = 0;
     q2_lastpmflags[client] = 0;
+    q2_waybacktime[client] = AAS_Time();
     q2_appliedflagstatus[client] = -1;
     Com_Memset(&q2_powerupstate[client], 0, sizeof(q2_powerupstate[client]));
     q2_ctfteam[client] = Q3TEAM_FREE;
@@ -1744,6 +1799,7 @@ static int Q2BotMoveClient(int oldclnum, int newclnum)
     q2_lastweapontime[newclnum] = q2_lastweapontime[oldclnum];
     q2_lastweapontime[oldclnum] = 0;
     q2_lastpmflags[newclnum] = q2_lastpmflags[oldclnum];
+    q2_waybacktime[newclnum] = q2_waybacktime[oldclnum];
     q2_lastpmflags[oldclnum] = 0;
     q2_appliedflagstatus[newclnum] = q2_appliedflagstatus[oldclnum];
     q2_appliedflagstatus[oldclnum] = -1;
@@ -2539,6 +2595,84 @@ static void Q2BotCoastBrake(bot_state_t *bs, float thinktime)
     BotMomentumBrake(bs->origin, bs->cur_ps.velocity, bs->entitynum, bs->client, vec3_origin, 0);
 }
 
+/* Where a bot stands on something the AAS file does not know, like the closed
+ * lid over a shaft (base1 has one, a door with a teleporter below), the AI has
+ * no route. It walks straight to the closest area with a way back, if nothing
+ * is in between. On bugdm10 that is the length of a grating, which comes up out
+ * of the lava for five seconds when somebody falls through the hole above.
+ * Not off a lift or a train on its way: that is nowhere the AAS file knows
+ * either (q2dm8's crates), and the AI gets off by itself. */
+static void Q2BotWalkOut(bot_state_t *bs)
+{
+    int i, areanum;
+    float dist;
+    vec3_t angles, dir, start, end, mins, maxs;
+    bsp_trace_t trace;
+
+    if (BotIsDead(bs) || BotIsObserver(bs) || BotIntermission(bs)) return;
+    if (bs->enemy >= 0 || bs->cur_ps.groundEntityNum == ENTITYNUM_NONE) return;
+    if (AAS_Time() < q2_waybacktime[bs->client] + Q2_WALKOUT_TIME) return;
+    areanum = AAS_PointAreaNum(bs->origin);
+    if (areanum > 0 && !AAS_AreaDeadEnd(areanum)) return;
+    if (BotOnRide(bs->ms, bs->origin, bs->entitynum)) return;
+    AAS_PresenceTypeBoundingBox(PRESENCE_NORMAL, mins, maxs);
+    VectorClear(angles);
+    for (dist = 16; dist <= 384; dist += 16) {
+        for (i = 0; i < 16; i++) {
+            angles[YAW] = i * 22.5f;
+            AngleVectors(angles, dir, NULL, NULL);
+            VectorMA(bs->origin, dist, dir, end);
+            end[2] += 1;
+            areanum = AAS_PointAreaNum(end);
+            if (areanum <= 0 || !AAS_AreaReachability(areanum) ||
+                !AAS_AreaGrounded(areanum) || AAS_AreaDeadEnd(areanum)) continue;
+            /* over a step */
+            VectorCopy(bs->origin, start);
+            start[2] += 18;
+            end[2] += 17;
+            BotAI_Trace(&trace, start, mins, maxs, end, bs->entitynum,
+                        CONTENTS_SOLID|CONTENTS_PLAYERCLIP|CONTENTS_BODY);
+            if (trace.startsolid || trace.fraction < 1) continue;
+            EA_Move(bs->client, dir, 400);
+            return;
+        }
+    }
+}
+
+/* A bot that fell into a place without a way back, or got out of the AAS
+ * areas altogether, would stay there for the rest of the level. Once nobody is
+ * left to fight there it does what a player does, and what Q3's bots do when
+ * told to (BotMatch_Suicide, ai_cmd.c): it kills itself. So does one that is
+ * wedged in, enemy or not: nakatomi has a spawn point inside a wall, and qkeep
+ * a gap just as wide as a player. */
+static void Q2BotLeaveDeadEnd(bot_state_t *bs, int client)
+{
+    int areanum, stuck = 1;
+    vec3_t d;
+
+    VectorSubtract(bs->origin, q2_restorigin[client], d);
+    if (BotIsDead(bs) || VectorLength(d) > 32 || AAS_Time() < q2_resttime[client]) {
+        VectorCopy(bs->origin, q2_restorigin[client]);
+        q2_resttime[client] = AAS_Time();
+    }
+    if (BotIsDead(bs) || BotIsObserver(bs) || BotIntermission(bs) ||
+        (bs->enemy >= 0 && AAS_Time() < q2_resttime[client] + Q2_WEDGED_TIME) ||
+        AAS_Time() < q2_waybacktime[client])
+        stuck = 0;
+    /* Only where it stands or swims counts: the pads in the pit of dark011
+     * throw a bot through areas with a way back, and it falls down again. */
+    else if (bs->cur_ps.groundEntityNum != ENTITYNUM_NONE || AAS_Swimming(bs->origin)) {
+        areanum = AAS_PointAreaNum(bs->origin);
+        if (areanum > 0 && !AAS_AreaDeadEnd(areanum))
+            stuck = 0;
+    }
+    if (stuck && AAS_Time() < q2_waybacktime[client] + Q2_DEADEND_TIME)
+        return;
+    q2_waybacktime[client] = AAS_Time();
+    if (stuck)
+        q2import.BotClientCommand(client, "kill", NULL);
+}
+
 static int Q2BotAI(int client, float thinktime)
 {
     bot_state_t   *bs;
@@ -2645,6 +2779,7 @@ static int Q2BotAI(int client, float thinktime)
      * q3input.viewangles below is already the fully-resolved answer; no
      * separate priority reconstruction is needed on this side of the
      * bridge. --- */
+    Q2BotWalkOut(bs);
     Q2BotCoastBrake(bs, thinktime);
     Com_Memset(&q3input, 0, sizeof(q3input));
     EA_GetInput(client, thinktime, &q3input);
@@ -2709,6 +2844,8 @@ static int Q2BotAI(int client, float thinktime)
      * across consecutive frames and Q2's PMF_JUMP_HELD blocked the next
      * jump. */
     q2import.BotInput(client, &q2input);
+
+    Q2BotLeaveDeadEnd(bs, client);
 
     return Q2_BLERR_NOERROR;
 }

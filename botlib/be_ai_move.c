@@ -2901,6 +2901,32 @@ int BotRidingTrain(bot_movestate_t *ms, int modelnum)
 	return path && path == AAS_TrainPathForModel(modelnum);
 } //end of the function BotRidingTrain
 
+//true if what is under the bot's feet takes it along: the train it goes by, or a
+//lift or func_bobbing of a reachability that moves.  A lift that waits for its
+//button takes nobody anywhere, bots stood on one of rdm10's until they gave up
+int BotOnRide(int movestate, vec3_t origin, int entnum)
+{
+	vec3_t mins = {-15, -15, -24}, maxs = {15, 15, -16}, end;
+	bot_movestate_t *ms;
+	aas_entityinfo_t entinfo;
+	bsp_trace_t trace;
+	int modelnum;
+
+	ms = BotMoveStateFromHandle(movestate);
+	if (!ms) return false;
+	VectorCopy(origin, end);
+	end[2] -= 4;
+	trace = AAS_Trace(origin, mins, maxs, end, entnum, CONTENTS_SOLID|CONTENTS_PLAYERCLIP);
+	if (trace.startsolid || trace.fraction >= 1) return false;
+	if (trace.ent == ENTITYNUM_WORLD || trace.ent == ENTITYNUM_NONE) return false;
+	modelnum = AAS_EntityModelindex(trace.ent);
+	if (modelnum <= 0) return false;
+	if (BotRidingTrain(ms, modelnum)) return true;
+	if (!AAS_NextModelReachability(0, modelnum)) return false;
+	AAS_EntityInfo(trace.ent, &entinfo);
+	return !VectorCompare(entinfo.origin, entinfo.lastvisorigin);
+} //end of the function BotOnRide
+
 bot_moveresult_t BotTravel_FuncTrain(bot_movestate_t *ms, aas_reachability_t *reach)
 {
 	int ent, modelnum, i;
