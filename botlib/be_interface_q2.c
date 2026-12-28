@@ -234,6 +234,9 @@ extern int maxclients;
 /* Seconds a bot pushes against something before it jumps. */
 #define Q2_STUCK_TIME 1.0f
 
+/* Seconds a bot waits in a teleporter to be teleported. */
+#define Q2_TELEPORT_TIME 2.0f
+
 /* Seconds a bot stays on one spot before it counts as wedged in. */
 #define Q2_WEDGED_TIME 10.0f
 
@@ -300,6 +303,7 @@ static byte  q2_lastpmflags[MAX_CLIENTS];
 static float q2_waybacktime[MAX_CLIENTS];   /* last seen with a way back */
 static vec3_t q2_stuckorigin[MAX_CLIENTS];  /* see Q2BotUnstick */
 static float q2_stucktime[MAX_CLIENTS];
+static float q2_teleporttime[MAX_CLIENTS];  /* see Q2BotCheckTeleporter */
 static vec3_t q2_restorigin[MAX_CLIENTS];   /* see Q2BotLeaveDeadEnd */
 static float q2_resttime[MAX_CLIENTS];
 
@@ -1715,6 +1719,7 @@ static int Q2BotSetupClient(int client, q2_bot_settings_t *settings)
     q2_lastweapontime[client] = 0;
     q2_lastpmflags[client] = 0;
     q2_waybacktime[client] = AAS_Time();
+    q2_teleporttime[client] = AAS_Time();
     q2_appliedflagstatus[client] = -1;
     Com_Memset(&q2_powerupstate[client], 0, sizeof(q2_powerupstate[client]));
     q2_ctfteam[client] = Q3TEAM_FREE;
@@ -1805,6 +1810,7 @@ static int Q2BotMoveClient(int oldclnum, int newclnum)
     q2_lastweapontime[oldclnum] = 0;
     q2_lastpmflags[newclnum] = q2_lastpmflags[oldclnum];
     q2_waybacktime[newclnum] = q2_waybacktime[oldclnum];
+    q2_teleporttime[newclnum] = q2_teleporttime[oldclnum];
     q2_lastpmflags[oldclnum] = 0;
     q2_appliedflagstatus[newclnum] = q2_appliedflagstatus[oldclnum];
     q2_appliedflagstatus[oldclnum] = -1;
@@ -2600,6 +2606,30 @@ static void Q2BotCoastBrake(bot_state_t *bs, float thinktime)
     BotMomentumBrake(bs->origin, bs->cur_ps.velocity, bs->entitynum, bs->client, vec3_origin, 0);
 }
 
+/* A misc_teleporter sends whoever touches it away at once, unless it has no
+ * destination: some games, colosseum for one, free an entity they have no spawn
+ * function for (kitchen's and marics97's are misspelled), and others can remove
+ * it. A bot would wait there until its goal times out, and come back. */
+static void Q2BotCheckTeleporter(bot_state_t *bs)
+{
+    int areanum = AAS_PointAreaNum(bs->origin);
+
+    if (BotIsDead(bs) || BotIsObserver(bs) || BotIntermission(bs) ||
+        areanum <= 0 || !AAS_AreaTeleporter(areanum) ||
+        AAS_Time() < q2_teleporttime[bs->client]) {
+        q2_teleporttime[bs->client] = AAS_Time();
+        return;
+    }
+    if (AAS_Time() < q2_teleporttime[bs->client] + Q2_TELEPORT_TIME) return;
+    q2_teleporttime[bs->client] = AAS_Time();
+    if (AAS_CloseTeleporter(areanum, bs->origin)) {
+        botimport.Print(PRT_MESSAGE, "Q2Adapt: the teleporter at %.0f %.0f %.0f "
+                        "does not work\n", bs->origin[0], bs->origin[1], bs->origin[2]);
+        /* what is behind it is out of reach now, and it can be the way out */
+        Q2_CloseDeadEnds();
+    }
+}
+
 /* Where a bot stands on something the AAS file does not know, like the closed
  * lid over a shaft (base1 has one, a door with a teleporter below), the AI has
  * no route. It walks straight to the closest area with a way back, if nothing
@@ -2810,6 +2840,7 @@ static int Q2BotAI(int client, float thinktime)
      * q3input.viewangles below is already the fully-resolved answer; no
      * separate priority reconstruction is needed on this side of the
      * bridge. --- */
+    Q2BotCheckTeleporter(bs);
     Q2BotWalkOut(bs);
     Q2BotUnstick(bs, thinktime);
     Q2BotCoastBrake(bs, thinktime);

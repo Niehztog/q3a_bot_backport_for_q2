@@ -57,6 +57,8 @@ int AAS_RandomGoalArea(int areanum, int travelflags, int *goalareanum, vec3_t go
 int AAS_CloseDeadEnds(int *homeareas, int *homearenas, int numhomeareas);
 //returns true if there is no way back from the area
 int AAS_AreaDeadEnd(int areanum);
+//Q2: takes the teleporter in the given area out of all routes if the origin is in the middle of it
+int AAS_CloseTeleporter(int areanum, vec3_t origin);
 //enable or disable an area for routing
 int AAS_EnableRoutingArea(int areanum, int enable);
 //returns the travel time within the given area from start to end

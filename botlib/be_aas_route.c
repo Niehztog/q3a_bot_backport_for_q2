@@ -300,6 +300,30 @@ void AAS_RemoveRoutingCacheUsingArea( int areanum )
 	} //end for
 } //end of the function AAS_RemoveRoutingCacheUsingArea
 //===========================================================================
+// Q2: removes every travel time, after reachabilities were closed
+//
+// Parameter:			-
+// Returns:				-
+// Changes Globals:		-
+//===========================================================================
+static void AAS_RemoveAllRoutingCache(void)
+{
+	int i;
+
+	for (i = 1; i < aasworld.numclusters; i++) AAS_RemoveRoutingCacheInCluster(i);
+	if (!aasworld.portalcache) return;
+	for (i = 0; i < aasworld.numareas; i++)
+	{
+		while (aasworld.portalcache[i])
+		{
+			aas_routingcache_t *cache = aasworld.portalcache[i];
+
+			aasworld.portalcache[i] = cache->next;
+			AAS_FreeRoutingCache(cache);
+		} //end while
+	} //end for
+} //end of the function AAS_RemoveAllRoutingCache
+//===========================================================================
 //
 // Parameter:			-
 // Returns:				-
@@ -2265,6 +2289,7 @@ int AAS_CloseDeadEnds(int *homeareas, int *homearenas, int numhomeareas)
 		} //end for
 	} //end for
 	FreeMemory(queue);
+	AAS_RemoveAllRoutingCache();
 	return numdeadends;
 } //end of the function AAS_CloseDeadEnds
 //===========================================================================
@@ -2277,6 +2302,43 @@ int AAS_AreaDeadEnd(int areanum)
 {
 	return (aasworld.areasettings[areanum].areaflags & AREA_DEADEND) != 0;
 } //end of the function AAS_AreaDeadEnd
+//===========================================================================
+// Q2: takes the teleporter whose trigger the given area is in out of all
+// routes, if somebody at the origin really stands in the middle of it.  A
+// trigger can be more than one area: their reachabilities to the destination
+// all start in the middle of it
+//
+// Parameter:			-
+// Returns:				true if there was a reachability to take out
+// Changes Globals:		-
+//===========================================================================
+int AAS_CloseTeleporter(int areanum, vec3_t origin)
+{
+	int i, j, closed;
+	vec3_t start;
+	aas_areasettings_t *settings;
+	aas_reachability_t *reach;
+
+	closed = false;
+	settings = &aasworld.areasettings[areanum];
+	for (i = 0; i < settings->numreachableareas; i++)
+	{
+		reach = &aasworld.reachability[settings->firstreachablearea + i];
+		if ((reach->traveltype & TRAVELTYPE_MASK) != TRAVEL_TELEPORT) continue;
+		//misc_teleporter's trigger is 16 units wide, the player 32
+		if (fabsf(origin[0] - reach->start[0]) > 20 || fabsf(origin[1] - reach->start[1]) > 20) continue;
+		VectorCopy(reach->start, start);
+		for (j = 1; j < aasworld.reachabilitysize; j++)
+		{
+			reach = &aasworld.reachability[j];
+			if ((reach->traveltype & TRAVELTYPE_MASK) != TRAVEL_TELEPORT) continue;
+			if (VectorCompare(reach->start, start)) reach->traveltype = TRAVEL_INVALID;
+		} //end for
+		closed = true;
+	} //end for
+	if (closed) AAS_RemoveAllRoutingCache();
+	return closed;
+} //end of the function AAS_CloseTeleporter
 //===========================================================================
 //
 // Parameter:			-
