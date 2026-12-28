@@ -494,7 +494,7 @@ int AAS_AlwaysTriggered(char *targetname) {
 //===========================================================================
 int AAS_ValidEntity(entity_t *mapent)
 {
-	int i;
+	int i, spawnflags;
 	char target[1024];
 
 	//all world brushes are used for AAS
@@ -507,8 +507,18 @@ int AAS_ValidEntity(entity_t *mapent)
 	{
 		//Log_Print("found func_wall entity %d\n", mapent - entities);
 		//if the func wall is used in deathmatch
-		if (!(atoi(ValueForKey(mapent, "spawnflags")) & SPAWNFLAG_NOT_DEATHMATCH))
+		spawnflags = atoi(ValueForKey(mapent, "spawnflags"));
+		if (!(spawnflags & SPAWNFLAG_NOT_DEATHMATCH))
 		{
+			//Q2: with one of the flags 1, 2 and 4 the wall is switched on and off
+			//by others, and without 4 it is not there at first (g_misc.c
+			//SP_func_wall)
+			if (loadedmaptype == MAPTYPE_QUAKE2 && (spawnflags & 7))
+			{
+				if (AAS_AlwaysTriggered(ValueForKey(mapent, "targetname")))
+					return !(spawnflags & 4);
+				return (spawnflags & 4) != 0;
+			} //end if
 			//Log_Print("func_wall USED in deathmatch mode %d\n", atoi(ValueForKey(mapent, "spawnflags")));
 			return true;
 		} //end if

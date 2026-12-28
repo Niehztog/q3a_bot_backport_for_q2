@@ -34,6 +34,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "l_script.h"
 #include "l_precomp.h"
 #include "l_struct.h"
+#include "l_libvar.h"
 #include "aasfile.h"
 #include "../game_q3/botlib.h"
 #include "../game_q3/be_aas.h"
@@ -409,8 +410,12 @@ void AAS_ParseBSPEntities(void)
 	script_t *script;
 	token_t token;
 	bsp_entity_t *ent;
-	bsp_epair_t *epair;
+	bsp_epair_t *epair, *nextepair;
+	int notspawnflags, spawnflags;
 
+	//a deathmatch game does not spawn the entities with this flag.  Gladiator's
+	//name for the setting, where only the items were left out
+	notspawnflags = (int) LibVarValue("notspawnflags", "2048");
 	script = LoadScriptMemory(bspworld.dentdata, bspworld.entdatasize, "entdata");
 	SetScriptFlags(script, SCFL_NOSTRINGWHITESPACES|SCFL_NOSTRINGESCAPECHARS);//SCFL_PRIMITIVE);
 
@@ -465,6 +470,21 @@ void AAS_ParseBSPEntities(void)
 			AAS_FreeBSPEntities();
 			FreeScript(script);
 			return;
+		} //end if
+		//the first one is the world
+		if (bspworld.numentities > 2 &&
+			AAS_IntForBSPEpairKey(bspworld.numentities - 1, "spawnflags", &spawnflags) &&
+			(spawnflags & notspawnflags))
+		{
+			for (epair = ent->epairs; epair; epair = nextepair)
+			{
+				nextepair = epair->next;
+				FreeMemory(epair->key);
+				FreeMemory(epair->value);
+				FreeMemory(epair);
+			} //end for
+			ent->epairs = NULL;
+			bspworld.numentities--;
 		} //end if
 	} //end while
 	FreeScript(script);

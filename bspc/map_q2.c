@@ -1220,6 +1220,24 @@ static void Q2_CreateLaserHazards(void)
 	Log_Print("%6d damaging target_laser beams\n", n);
 } //end of the function Q2_CreateLaserHazards
 //===========================================================================
+// Q2: a deathmatch game spawns nothing with spawnflags 2048 (g_spawn.c
+// SpawnEntities), and deathmatch is all the bots play
+//===========================================================================
+static void Q2_RemoveNotInDeathmatch(void)
+{
+	int i, n;
+
+	//the first one is the world
+	for (i = n = 1; i < num_entities; i++)
+	{
+		if (atoi(ValueForKey(&entities[i], "spawnflags")) & 2048) continue;
+		entities[n++] = entities[i];
+	} //end for
+	if (n >= num_entities) return;
+	Log_Print("%6d entities are not in deathmatch\n", num_entities - n);
+	num_entities = n;
+} //end of the function Q2_RemoveNotInDeathmatch
+//===========================================================================
 //
 // Parameter:				-
 // Returns:					-
@@ -1249,6 +1267,7 @@ void Q2_LoadMapFromBSP(char *filename, int offset, int length)
 	num_entities = 0;
 
 	Q2_ParseEntities();
+	if (create_aas) Q2_RemoveNotInDeathmatch();
 	//
 	for (i = 0; i < num_entities; i++)
 	{
