@@ -4451,6 +4451,12 @@ void BotAIBlocked(bot_state_t *bs, bot_moveresult_t *moveresult, int activate) {
 				//
 				BotGoForActivateGoal(bs, &activategoal);
 			}
+			else {
+				// enable any routing areas that were disabled: this goal is
+				// dropped, so nobody else would, and no bot could route through
+				// the door until the level ends
+				BotEnableActivateGoalAreas(&activategoal, true);
+			}
 			// if ontop of an obstacle or
 			// if the bot is not in a reachability area it'll still
 			// need some dynamic obstacle avoidance, otherwise return
@@ -4574,6 +4580,10 @@ int BotAIPredictObstacles(bot_state_t *bs, bot_goal_t *goal) {
 							// enable any routing areas that were disabled
 							BotEnableActivateGoalAreas(&activategoal, true);
 						}
+					}
+					else {
+						// also when no button or trigger is in reach
+						BotEnableActivateGoalAreas(&activategoal, true);
 					}
 				}
 			}
