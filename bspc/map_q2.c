@@ -1171,10 +1171,11 @@ int Q2_TimerSwitched(char *targetname)
 static void Q2_CreateLaserHazards(void)
 {
 	int i, j, k, n, spawnflags;
-	float len, dist, width;
+	float start, len, dist, width;
 	char *target;
 	vec3_t origin, dir, angles, end, p, q, mins, maxs;
 	entity_t *mapent;
+	dplane_t *plane;
 
 	n = 0;
 	for (i = 0; i < num_entities; i++)
@@ -1208,15 +1209,32 @@ static void Q2_CreateLaserHazards(void)
 			else AngleVectors(angles, dir, NULL, NULL);
 		} //end else
 		if (VectorNormalize(dir) < 0.1) continue;
+		//the laser can be inside of a wall, as on slideways_dm: the trace of the
+		//game does not see the brush it starts in
+		start = 0;
+		for (j = 0; j < numbrushes; j++)
+		{
+			if (!(dbrushes[j].contents & CONTENTS_SOLID)) continue;
+			len = 2048;
+			for (k = 0; k < dbrushes[j].numsides; k++)
+			{
+				plane = &dplanes[dbrushsides[dbrushes[j].firstside + k].planenum];
+				dist = plane->dist - DotProduct(origin, plane->normal);
+				if (dist < 0) break;
+				width = DotProduct(dir, plane->normal);
+				if (width * len > dist) len = dist / width;
+			} //end for
+			if (k >= dbrushes[j].numsides && len > start) start = len;
+		} //end for
 		//to the first solid, at most 2048 units
-		for (len = 0; len < 2048; len += 4)
+		for (len = start; len < 2048; len += 4)
 		{
 			VectorMA(origin, len + 4, dir, p);
 			if (Q2_WorldPointContents(p) & CONTENTS_SOLID) break;
 		} //end for
 		//the fat beam (spawnflags 64) is 16 wide, the normal one 4
 		width = (spawnflags & 64) ? 8 : 2;
-		for (dist = 0; dist < len; dist += 16)
+		for (dist = start; dist < len; dist += 16)
 		{
 			VectorMA(origin, dist, dir, p);
 			VectorMA(origin, (dist + 16 < len) ? dist + 16 : len, dir, q);
