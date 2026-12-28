@@ -4105,6 +4105,50 @@ int BotIsGoingToActivateEntity(bot_state_t *bs, int entitynum) {
 
 /*
 ==================
+BotStoreDoorAreas
+
+  stores the areas a door is in, and those of every door that opens along with
+  it: the other half of a double door is no way to the button or trigger either
+==================
+*/
+static void BotStoreDoorAreas(int bspent, int reachability, bot_activategoal_t *activategoal) {
+	int i, ent, modelindex, numareas, areas[MAX_ACTIVATEAREAS*2];
+	char model[MAX_INFO_STRING], classname[128], targetname[128], name[128];
+	aas_areainfo_t areainfo;
+	vec3_t absmins, absmaxs;
+
+	if (!trap_AAS_ValueForBSPEpairKey(bspent, "targetname", targetname, sizeof(targetname)))
+		targetname[0] = '\0';
+	for (ent = trap_AAS_NextBSPEntity(0); ent; ent = trap_AAS_NextBSPEntity(ent)) {
+		if (ent != bspent) {
+			if (!*targetname) continue;
+			if (!trap_AAS_ValueForBSPEpairKey(ent, "targetname", name, sizeof(name))) continue;
+			if (strcmp(targetname, name)) continue;
+			if (!trap_AAS_ValueForBSPEpairKey(ent, "classname", classname, sizeof(classname))) continue;
+			if (strcmp(classname, "func_door")) continue;
+		}
+		if (!trap_AAS_ValueForBSPEpairKey(ent, "model", model, sizeof(model))) continue;
+		modelindex = atoi(model+1);
+		if (!modelindex) continue;
+		if (!BotModelMinsMaxs(modelindex, ET_MOVER, 0, absmins, absmaxs)) continue;
+		//
+		numareas = trap_AAS_BBoxAreas(absmins, absmaxs, areas, MAX_ACTIVATEAREAS*2);
+		for (i = 0; i < numareas; i++) {
+			if (activategoal->numareas >= MAX_ACTIVATEAREAS)
+				return;
+			if ( !trap_AAS_AreaReachability(areas[i]) != !reachability ) {
+				continue;
+			}
+			trap_AAS_AreaInfo(areas[i], &areainfo);
+			if (areainfo.contents & AREACONTENTS_MOVER) {
+				activategoal->areas[activategoal->numareas++] = areas[i];
+			}
+		}
+	}
+}
+
+/*
+==================
 BotGetActivateGoal
 
   returns the number of the bsp entity to activate
@@ -4114,14 +4158,13 @@ BotGetActivateGoal
 //#define OBSTACLEDEBUG
 
 int BotGetActivateGoal(bot_state_t *bs, int entitynum, bot_activategoal_t *activategoal) {
-	int i, ent, cur_entities[10], spawnflags, modelindex, areas[MAX_ACTIVATEAREAS*2], numareas, t;
+	int i, ent, cur_entities[10], spawnflags, t;
 	char model[MAX_INFO_STRING], tmpmodel[128];
 	char target[128], classname[128];
 	float health;
 	char targetname[10][128];
 	aas_entityinfo_t entinfo;
-	aas_areainfo_t areainfo;
-	vec3_t origin, absmins, absmaxs;
+	vec3_t origin;
 
 	memset(activategoal, 0, sizeof(bot_activategoal_t));
 	BotEntityInfo(entitynum, &entinfo);
@@ -4160,40 +4203,9 @@ int BotGetActivateGoal(bot_state_t *bs, int entitynum, bot_activategoal_t *activ
 		//if the door is open or opening already
 		if (!VectorCompare(origin, entinfo.origin))
 			return 0;
-		// store all the areas the door is in
-		trap_AAS_ValueForBSPEpairKey(ent, "model", model, sizeof(model));
-		if (*model) {
-			modelindex = atoi(model+1);
-			if (modelindex) {
-				BotModelMinsMaxs(modelindex, ET_MOVER, 0, absmins, absmaxs);
-				//
-				numareas = trap_AAS_BBoxAreas(absmins, absmaxs, areas, MAX_ACTIVATEAREAS*2);
-				// store the areas with reachabilities first
-				for (i = 0; i < numareas; i++) {
-					if (activategoal->numareas >= MAX_ACTIVATEAREAS)
-						break;
-					if ( !trap_AAS_AreaReachability(areas[i]) ) {
-						continue;
-					}
-					trap_AAS_AreaInfo(areas[i], &areainfo);
-					if (areainfo.contents & AREACONTENTS_MOVER) {
-						activategoal->areas[activategoal->numareas++] = areas[i];
-					}
-				}
-				// store any remaining areas
-				for (i = 0; i < numareas; i++) {
-					if (activategoal->numareas >= MAX_ACTIVATEAREAS)
-						break;
-					if ( trap_AAS_AreaReachability(areas[i]) ) {
-						continue;
-					}
-					trap_AAS_AreaInfo(areas[i], &areainfo);
-					if (areainfo.contents & AREACONTENTS_MOVER) {
-						activategoal->areas[activategoal->numareas++] = areas[i];
-					}
-				}
-			}
-		}
+		// store all the areas the door is in, those with reachabilities first
+		BotStoreDoorAreas(ent, true, activategoal);
+		BotStoreDoorAreas(ent, false, activategoal);
 	}
 	// if the bot is blocked by or standing on top of a button
 	if (!strcmp(classname, "func_button")) {
