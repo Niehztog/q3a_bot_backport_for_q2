@@ -2751,36 +2751,44 @@ int AAS_Reachability_Ladder(int area1num, int area2num)
 					//and the shared edge is not too vertical
 					&& fabsf(DotProduct(sharededgevec, up)) < 1)
 		{
-			//create a new reachability link
-			lreach = AAS_AllocReachability();
-			if (!lreach) return false;
-			lreach->areanum = area2num;
-			lreach->facenum = ladderface1num;
-			lreach->edgenum = abs(sharededgenum);
-			VectorCopy(area1point, lreach->start);
-			//VectorCopy(area2point, lreach->end);
-			VectorMA(area2point, -3, plane1->normal, lreach->end);
-			lreach->traveltype = TRAVEL_LADDER;
-			lreach->traveltime = 10;
-			lreach->next = areareachability[area1num];
-			areareachability[area1num] = lreach;
-			//
-			reach_ladder++;
-			//create a new reachability link
-			lreach = AAS_AllocReachability();
-			if (!lreach) return false;
-			lreach->areanum = area1num;
-			lreach->facenum = ladderface2num;
-			lreach->edgenum = abs(sharededgenum);
-			VectorCopy(area2point, lreach->start);
-			//VectorCopy(area1point, lreach->end);
-			VectorMA(area1point, -3, plane1->normal, lreach->end);
-			lreach->traveltype = TRAVEL_LADDER;
-			lreach->traveltime = 10;
-			lreach->next = areareachability[area2num];
-			areareachability[area2num] = lreach;
-			//
-			reach_ladder++;
+			//Q2: a player only crouches on the ground, not on a ladder: no way from
+			//where one stands into where one could only be crouched
+			if (AAS_AreaCrouch(area1num) || !AAS_AreaCrouch(area2num))
+			{
+				//create a new reachability link
+				lreach = AAS_AllocReachability();
+				if (!lreach) return false;
+				lreach->areanum = area2num;
+				lreach->facenum = ladderface1num;
+				lreach->edgenum = abs(sharededgenum);
+				VectorCopy(area1point, lreach->start);
+				//VectorCopy(area2point, lreach->end);
+				VectorMA(area2point, -3, plane1->normal, lreach->end);
+				lreach->traveltype = TRAVEL_LADDER;
+				lreach->traveltime = 10;
+				lreach->next = areareachability[area1num];
+				areareachability[area1num] = lreach;
+				//
+				reach_ladder++;
+			} //end if
+			if (AAS_AreaCrouch(area2num) || !AAS_AreaCrouch(area1num))
+			{
+				//create a new reachability link
+				lreach = AAS_AllocReachability();
+				if (!lreach) return false;
+				lreach->areanum = area1num;
+				lreach->facenum = ladderface2num;
+				lreach->edgenum = abs(sharededgenum);
+				VectorCopy(area2point, lreach->start);
+				//VectorCopy(area1point, lreach->end);
+				VectorMA(area1point, -3, plane1->normal, lreach->end);
+				lreach->traveltype = TRAVEL_LADDER;
+				lreach->traveltime = 10;
+				lreach->next = areareachability[area2num];
+				areareachability[area2num] = lreach;
+				//
+				reach_ladder++;
+			} //end if
 			//
 			return true;
 		} //end if
