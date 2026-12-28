@@ -90,6 +90,8 @@ void Q2_DecompressVis(byte *in, byte *decompressed);
 int Q2_CompressVis(byte *vis, byte *dest);
 
 void Q2_LoadBSPFile(char *filename, int offset, int length);
+//takes the entities from a text file instead of the BSP file, if it exists
+int Q2_LoadEntityFile(char *filename);
 void Q2_LoadBSPFileTexinfo(char *filename);	// just for qdata
 void Q2_WriteBSPFile(char *filename);
 void Q2_PrintBSPFileSizes(void);

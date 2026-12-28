@@ -370,6 +370,35 @@ void AAS_FreeBSPEntities(void)
 	bspworld.numentities = 0;
 } //end of the function AAS_FreeBSPEntities
 //===========================================================================
+// Q2: blanks out what directly follows a brace.  To the game a word that starts
+// with one is that brace (ED_ParseEdict), and an entity file made by hand can
+// have more in it: gym's has a "}`".  The script code stops at a character it
+// does not know, and every entity from there on would be missing
+//
+// Parameter:				string		: entities as text
+// Returns:					-
+// Changes Globals:		-
+//===========================================================================
+void AAS_CleanEntityString(char *string)
+{
+	int quoted;
+
+	quoted = false;
+	for (; *string; string++)
+	{
+		if (*string == '\"') quoted = !quoted;
+		if (quoted) continue;
+		if (string[0] == '/' && string[1] == '/')
+		{
+			while (string[1] && string[1] != '\n') string++;
+		} //end if
+		else if (*string == '{' || *string == '}')
+		{
+			while ((byte) string[1] > ' ' && string[1] != '\"') *++string = ' ';
+		} //end else if
+	} //end for
+} //end of the function AAS_CleanEntityString
+//===========================================================================
 //
 // Parameter:			-
 // Returns:				-

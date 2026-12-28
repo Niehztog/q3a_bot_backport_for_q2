@@ -1236,6 +1236,8 @@ void Q2_LoadMapFromBSP(char *filename, int offset, int length)
 	Log_Print("Loading map from %s...\n", filename);
 	//load the bsp file
 	Q2_LoadBSPFile(filename, offset, length);
+	//the entities the server spawns the map with, if they are not the BSP's own
+	if (create_aas) Q2_LoadEntityFile(entityfile);
 
 	//create an index from bsp planes to map planes
 	//DPlanes2MapPlanes();

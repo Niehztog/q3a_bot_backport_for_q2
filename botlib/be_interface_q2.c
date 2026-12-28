@@ -70,6 +70,7 @@ extern int      AAS_PointAreaNum(vec3_t point);
 extern float    AAS_Time(void);
 extern int      AAS_StartFrame(float time);
 extern int      AAS_Initialized(void);
+extern void     AAS_CleanEntityString(char *string);
 extern void     AAS_ShowArea(int areanum, int groundfacesonly);
 extern void     AAS_ShowReachableAreas(int areanum);
 extern void     AAS_ShowReachability(aas_reachability_t *reach);
@@ -1211,6 +1212,36 @@ static int  Q3DebugPolygonCreate_Stub(int color, int numPoints, vec3_t *points)
 }
 static void Q3DebugPolygonDelete_Stub(int id) { (void)id; }
 
+/* A server can spawn a map with other entities than its BSP file has: q2pro
+ * replaces them out of a <map>.bsp.override, yquake2 and others out of a
+ * <map>.ent. Items, teleporters and trigger_pushes are then not where the BSP
+ * file says, and this library would send its bots to the ones that are not
+ * there. maps/<map>.ent beside the AAS file is what the server spawns; bspc
+ * makes the AAS file with the same one. */
+static void Q2_ReadEntityFile(const char *mapname)
+{
+    char         name[MAX_QPATH];
+    fileHandle_t f;
+    int          len;
+
+    Com_sprintf(name, sizeof(name), "maps/%s.ent", mapname);
+    len = Q3_FS_FOpenFile(name, &f, FS_READ);
+    if (!f) return;
+    if (len <= 0 || len >= Q2_BSP_ENTITYSTRING_MAX) {
+        botimport.Print(PRT_WARNING, "Q2Adapt: %s has %d bytes, the limit is "
+                        "%d: using the entities of the BSP file\n",
+                        name, len, Q2_BSP_ENTITYSTRING_MAX - 1);
+    }
+    else {
+        len = Q3_FS_Read(q2_bsp_entitystring, len, f);
+        q2_bsp_entitystring[len > 0 ? len : 0] = '\0';
+        AAS_CleanEntityString(q2_bsp_entitystring);
+        botimport.Print(PRT_MESSAGE, "Q2Adapt: entities of '%s' from %s\n",
+                        mapname, name);
+    }
+    Q3_FS_FCloseFile(f);
+}
+
 /* ====================================================================
  * Q2 libvar name → Q3 phys_* remapping
  *
@@ -1483,6 +1514,7 @@ static int Q2BotLoadMap(char *mapname, int nummodelindexes, char *modelindex[],
 
         /* Read BSP entity lump from disk before calling Q3's load */
         Q2_ReadBSPEntityData(mapname);
+        Q2_ReadEntityFile(mapname);
 
         errnum = Export_BotLibLoadMap(mapname);
         if (errnum != BLERR_NOERROR) return errnum;

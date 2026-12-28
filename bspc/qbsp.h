@@ -220,6 +220,7 @@ extern	qboolean onlyents;
 #ifdef ME
 extern	qboolean nocsg;
 extern	qboolean create_aas;
+extern	char entityfile[];
 extern	qboolean freetree;
 extern	qboolean lessbrushes;
 extern	qboolean nobrushmerge;

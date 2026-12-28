@@ -30,6 +30,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "l_bsp_q2.h"
 #include "l_bsp_ent.h"
 
+extern void AAS_CleanEntityString(char *string);	//be_aas_bspq2.c
+
 #define q2_dmodel_t			dmodel_t
 #define q2_lump_t				lump_t
 #define q2_dheader_t			dheader_t
@@ -1088,6 +1090,37 @@ void Q2_PrintBSPFileSizes (void)
 	printf ("      lightdata    %7i\n", lightdatasize);
 	printf ("      visdata      %7i\n", visdatasize);
 } //end of the function Q2_PrintBSPFileSizes
+
+/*
+================
+Q2_LoadEntityFile
+
+A server can spawn a map with other entities than its BSP file has: q2pro
+replaces them out of a <map>.bsp.override, other Quake engines out of a
+<map>.ent.  Where they move, add or remove a teleporter, a trigger_push, a
+trigger_hurt or a plat, only an AAS file made with them fits the game.
+Returns false if there is no such file: the BSP file's own entities stay
+================
+*/
+int Q2_LoadEntityFile (char *filename)
+{
+	char *buffer;
+	int length;
+
+	length = TryLoadFile(filename, (void **)&buffer);
+	if (length < 0) return false;
+	if (length >= MAX_MAP_ENTSTRING)
+	{
+		Error("%s has %d bytes of entities, the limit is %d", filename, length, MAX_MAP_ENTSTRING - 1);
+	} //end if
+	//with the terminating zero, like the lump
+	memcpy(dentdata, buffer, length + 1);
+	entdatasize = length + 1;
+	AAS_CleanEntityString(dentdata);
+	FreeMemory(buffer);
+	Log_Print("entities from %s instead of the BSP file\n", filename);
+	return true;
+} //end of the function Q2_LoadEntityFile
 
 /*
 ================

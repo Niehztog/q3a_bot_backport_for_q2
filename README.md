@@ -113,6 +113,8 @@ On Linux: `bspc -bsp2aas "$Q2/baseq2/pak1.pak/maps/q2dm*.bsp" -output $Q2/q3bot/
 
 The Capture the Flag maps are `q2ctf*.bsp` in `ctf/pak0.pak` and `ctf/pak1.pak`, The Reckoning's `xdm*.bsp` in `xatrix/pak0.pak` and Ground Zero's `rdm*.bsp` in `rogue/pak0.pak`. For a map that is a file of its own, give its path. The `.aas` files of the Gladiator Bot don't work: they are in an older format.
 
+A server can play a map with other entities than its `.bsp` file has: q2pro takes them from `maps/<map>.bsp.override`, other engines from `maps/<map>.ent`. The bots need the same ones. Put them into the bot's directory as plain text, `maps/<map>.ent`, before you make the navigation file: `bspc` uses the `.ent` file next to the `.aas` file it writes, and the bots read it when the map starts.
+
 ### Playing
 
 Start Quake II with the bot's directory and a map, and from Quake II's own directory: the game and the bot library look for their files relative to it.

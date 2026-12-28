@@ -70,6 +70,7 @@ qboolean	leaktest;			//perform a leak test
 qboolean	verboseentities;
 qboolean	freetree;			//free the bsp tree when not needed anymore
 qboolean	create_aas;			//create an .AAS file
+char		entityfile[MAX_PATH];	//entities for it in place of the BSP file's
 qboolean	nobrushmerge;		//don't merge brushes
 qboolean	lessbrushes;		//create less brushes instead of correct texture placement
 qboolean	cancelconversion;	//true if the conversion is being cancelled
@@ -759,6 +760,9 @@ int main (int argc, char **argv)
 				for (qf = qfiles; qf; qf = qf->next)
 				{
 					AASOuputFile(qf, outputpath, filename);
+					//<map>.ent beside the .aas file
+					strcpy(entityfile, filename);
+					strcpy(&entityfile[strlen(entityfile)-strlen(".aas")], ".ent");
 					//
 					Log_Print("bsp2aas: %s to %s\n", qf->origname, filename);
 					if (qf->type != QFILETYPE_BSP) Warning("%s is probably not a BSP file\n", qf->origname);
