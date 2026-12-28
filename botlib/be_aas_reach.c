@@ -4630,7 +4630,9 @@ static void AAS_PushSteering(vec3_t origin, vec3_t velocity, vec3_t goal, vec3_t
 } //end of the function AAS_PushSteering
 //===========================================================================
 // predicts the flight of a bot that a trigger_push throws up at the start
-// and that steers towards the goal
+// and that steers towards the goal.  A bot thinks every 0.1 seconds, and the
+// game moves it twice in that time.  It is still on most trigger_push then,
+// and gets the whole push again
 //
 // Parameter:			end			: where the bot comes down
 //						falldelta	: how hard, as P_FallingDamage has it.  Set as
@@ -4649,7 +4651,7 @@ static int AAS_PushFlight(vec3_t start, vec3_t goal, vec3_t end, float *falldelt
 	*falldelta = 0;
 	VectorCopy(start, org);
 	VectorClear(vel);
-	for (i = 0; i < PUSH_FLIGHTFRAMES; i++)
+	for (i = 0; i < PUSH_FLIGHTFRAMES * 2; i++)
 	{
 		push = AAS_TouchedPushTrigger(org);
 		if (push)
@@ -4664,12 +4666,12 @@ static int AAS_PushFlight(vec3_t start, vec3_t goal, vec3_t end, float *falldelt
 			} //end if
 			VectorCopy(push->velocity, vel);
 		} //end if
-		if (kick && i == PUSH_KICKFRAME) VectorAdd(vel, kick, vel);
-		AAS_PushSteering(org, vel, goal, cmdmove);
+		if (kick && i == PUSH_KICKFRAME * 2) VectorAdd(vel, kick, vel);
+		if (!(i & 1)) AAS_PushSteering(org, vel, goal, cmdmove);
 		//the prediction starts that much higher
 		org[2] -= 0.25;
 		if (!AAS_PredictClientMovement(&move, -1, org, PRESENCE_NORMAL, false,
-									vel, cmdmove, 1, 1, 0.1f,
+									vel, cmdmove, 1, 1, 0.05f,
 									SE_HITGROUND|SE_ENTERWATER|SE_ENTERSLIME|
 									SE_ENTERLAVA|SE_TOUCHTELEPORTER, 0, false)) return 0;
 		if (move.stopevent & (SE_ENTERSLIME|SE_ENTERLAVA)) *falldelta = PUSH_DEADLYFALLDELTA;
@@ -4752,16 +4754,16 @@ static int AAS_PushStarts(aas_link_t *areas, vec3_t absmins, vec3_t absmaxs, aas
 			VectorCopy(bottom, start->origin);
 			VectorCopy(bottom, org);
 			vel = 0;
-			for (k = 0; k < PUSH_FLIGHTFRAMES; k++)
+			for (k = 0; k < PUSH_FLIGHTFRAMES * 2; k++)
 			{
 				push = AAS_TouchedPushTrigger(org);
 				if (push && (!k || vel > 0)) vel = push->velocity[2];
-				vel -= aassettings.phys_gravity * 0.1;
-				org[2] += vel * 0.1;
-				start->height[k] = org[2];
+				vel -= aassettings.phys_gravity * 0.05;
+				org[2] += vel * 0.05;
+				start->height[k/2] = org[2];
 				if (vel < 0 && org[2] < bottom[2]) break;
 			} //end for
-			start->numframes = k;
+			start->numframes = k / 2;
 		} //end for
 	} //end for
 	return numstarts;

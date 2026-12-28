@@ -592,7 +592,7 @@ int AAS_ClientMovementPrediction(struct aas_clientmove_s *move,
 		//get gravity depending on swimming or not
 		gravity = swimming ? phys_watergravity : phys_gravity;
 		//apply gravity at the START of the frame
-		frame_test_vel[2] = frame_test_vel[2] - (gravity * 0.1 * frametime);
+		frame_test_vel[2] = frame_test_vel[2] - (gravity * frametime * frametime);
 		//if on the ground or swimming
 		if (onground || swimming)
 		{
