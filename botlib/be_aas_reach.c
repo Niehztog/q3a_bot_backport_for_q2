@@ -1804,7 +1804,8 @@ int AAS_Reachability_Step_Barrier_WaterJump_WalkOffLedge(int area1num, int area2
 						//if not going through a cluster portal
 						numareas = AAS_TraceAreas(start, end, areas, NULL, ARRAY_LEN(areas));
 						for (i = 0; i < numareas; i++)
-							if (AAS_AreaClusterPortal(areas[i]))
+							if (AAS_AreaClusterPortal(areas[i]) ||
+								(AAS_AreaTeleporter(areas[i]) && areas[i] != area2num))
 								break;
 						if (i >= numareas)
 						{
@@ -2523,7 +2524,7 @@ int AAS_Reachability_Jump(int area1num, int area2num)
 		VectorNormalize(dir);
 		CrossProduct(dir, up, sidewards);
 		//
-		stopevent = SE_HITGROUND|SE_ENTERWATER|SE_ENTERSLIME|SE_ENTERLAVA|SE_HITGROUNDDAMAGE;
+		stopevent = SE_HITGROUND|SE_ENTERWATER|SE_ENTERSLIME|SE_ENTERLAVA|SE_HITGROUNDDAMAGE|SE_TOUCHTELEPORTER;
 		if (!AAS_AreaClusterPortal(area1num) && !AAS_AreaClusterPortal(area2num))
 			stopevent |= SE_TOUCHCLUSTERPORTAL;
 		//
@@ -2552,6 +2553,9 @@ int AAS_Reachability_Jump(int area1num, int area2num)
 				return false;
 			// never jump or fall through a cluster portal
 			if (move.stopevent & SE_TOUCHCLUSTERPORTAL)
+				return false;
+			// or through a teleporter to somewhere else
+			if ((move.stopevent & SE_TOUCHTELEPORTER) && move.endarea != area2num)
 				return false;
 			//the end position should be in area2, also test a little bit back
 			//because the predicted jump could have rushed through the area
@@ -2958,6 +2962,260 @@ int AAS_Reachability_Ladder(int area1num, int area2num)
 	return false;
 } //end of the function AAS_Reachability_Ladder
 //===========================================================================
+// Quake II: the area somebody falls into from the given point.  Where the game
+// puts a player down his box can touch the walls or the floor.  The point is
+// then on a plane of the AAS, where a trace and a lookup do not always agree
+// on the side, so try a little to the sides and higher up as well
+//
+// Parameter:				point		: where he starts
+//								maxheight	: how much higher than that to try
+//								distance	: how far to look down
+//								endpos		: where he ends up
+// Returns:					number of the area, 0 if there is no floor
+// Changes Globals:		-
+//===========================================================================
+static int AAS_DropIntoArea(vec3_t point, int maxheight, float distance, vec3_t endpos)
+{
+	static const int offset[9][2] = {
+		{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}
+	};
+	int i, height, areanum;
+	vec3_t start, end;
+	aas_trace_t trace;
+
+	for (height = 0; height <= maxheight; height++)
+	{
+		for (i = 0; i < 9; i++)
+		{
+			VectorSet(start, point[0] + offset[i][0], point[1] + offset[i][1], point[2] + height);
+			if (!AAS_PointAreaNum(start)) continue;
+			VectorCopy(start, end);
+			end[2] = point[2] - distance;
+			trace = AAS_TraceClientBBox(start, end, PRESENCE_CROUCH, -1);
+			if (trace.startsolid || trace.fraction >= 1) continue;
+			areanum = AAS_PointAreaNum(trace.endpos);
+			if (!areanum) continue;
+			VectorCopy(trace.endpos, endpos);
+			return areanum;
+		} //end for
+	} //end for
+	return 0;
+} //end of the function AAS_DropIntoArea
+//===========================================================================
+// Quake II: where somebody ends up who a misc_teleporter sends to an entity
+// with the given targetname.  g_misc.c teleporter_touch puts a player 10 above
+// the entity, without velocity.  When that is on another misc_teleporter
+// the next frame sends him on from there, and so on
+//
+// Parameter:				target		: targetname of the destination
+//								endpos		: where he comes to a stand
+//								traveltime	: penalty for the damage of a fall and for having to
+//											  crouch
+// Returns:					number of the area he stands in, 0 if there is none
+// Changes Globals:		-
+//===========================================================================
+#define MAX_TELEPORTCHAIN			8
+#define MAX_PADAREAS				64
+//a bot that gets nowhere crouches after two seconds (Q2BotUnstick)
+#define TELEPORT_CROUCHTIME			200
+
+static int AAS_TeleporterDestination(char *target, vec3_t endpos, int *traveltime)
+{
+	int i, j, ent, dest, hops, areanum, crouch;
+	float delta;
+	char classname[MAX_EPAIRKEY], targetname[MAX_EPAIRKEY], next[MAX_EPAIRKEY];
+	vec3_t origin, arrival, start, mins, maxs;
+	bsp_trace_t bsptrace;
+
+	Q_strncpyz(next, target, sizeof(next));
+	*traveltime = 0;
+	for (hops = 0; hops < MAX_TELEPORTCHAIN; hops++)
+	{
+		//any entity will do as a destination
+		for (dest = AAS_NextBSPEntity(0); dest; dest = AAS_NextBSPEntity(dest))
+		{
+			if (!AAS_ValueForBSPEpairKey(dest, "targetname", targetname, MAX_EPAIRKEY)) continue;
+			if (!Q_stricmp(targetname, next)) break;
+		} //end for
+		if (!dest)
+		{
+			botimport.Print(PRT_ERROR, "teleporter without misc_teleporter_dest (%s)\n", next);
+			return 0;
+		} //end if
+		if (!AAS_VectorForBSPEpairKey(dest, "origin", arrival))
+		{
+			botimport.Print(PRT_ERROR, "teleporter destination (%s) without origin\n", next);
+			return 0;
+		} //end if
+		arrival[2] += 10;
+		//some destinations are in the floor.  A player gets out of it by walking:
+		//every move is tried one step higher as well (Q2's pmove.c
+		//PM_StepSlideMove).  With his head in something he has to crouch, and in
+		//anything else he is stuck.  Touching a wall does no harm
+		for (i = 0; i < 4; i++)
+		{
+			AAS_PresenceTypeBoundingBox((i & 1) ? PRESENCE_CROUCH : PRESENCE_NORMAL, mins, maxs);
+			for (j = 0; j < 3; j++)
+			{
+				mins[j] += 1;
+				maxs[j] -= 1;
+			} //end for
+			VectorCopy(arrival, start);
+			if (i >= 2) start[2] += aassettings.phys_maxstep;
+			bsptrace = AAS_Trace(start, mins, maxs, start, -1, CONTENTS_SOLID|CONTENTS_PLAYERCLIP);
+			if (!bsptrace.startsolid) break;
+		} //end for
+		if (i >= 4)
+		{
+			botimport.Print(PRT_ERROR, "teleporter destination (%s) in solid\n", next);
+			return 0;
+		} //end if
+		crouch = i & 1;
+		//down to the floor
+		areanum = AAS_DropIntoArea(arrival, i >= 2 ? (int) aassettings.phys_maxstep : 8, 4096, endpos);
+		if (!areanum)
+		{
+			botimport.Print(PRT_ERROR, "teleporter destination (%s) not in an area\n", next);
+			return 0;
+		} //end if
+		//another teleporter there?
+		for (ent = AAS_NextBSPEntity(0); ent; ent = AAS_NextBSPEntity(ent))
+		{
+			if (!AAS_ValueForBSPEpairKey(ent, "classname", classname, MAX_EPAIRKEY)) continue;
+			if (strcmp(classname, "misc_teleporter")) continue;
+			if (!AAS_VectorForBSPEpairKey(ent, "origin", origin)) continue;
+			//the trigger is 8 around the origin and 8 to 24 above it, the
+			//player 16 around his origin and 24 below to 32 above it, and the
+			//game takes both 1 larger to all sides (sv_world.c SV_LinkEdict)
+			if (fabs(arrival[0] - origin[0]) > 26 || fabs(arrival[1] - origin[1]) > 26) continue;
+			if (arrival[2] + 32 + 2 < origin[2] + 8 || endpos[2] - 24 - 2 > origin[2] + 24) continue;
+			if (AAS_ValueForBSPEpairKey(ent, "target", next, MAX_EPAIRKEY)) break;
+		} //end for
+		if (ent) continue;
+		//
+		if (crouch) *traveltime += TELEPORT_CROUCHTIME;
+		if (!AAS_AreaSwim(areanum))
+		{
+			delta = AAS_FallDelta(arrival[2] - endpos[2]);
+			if (delta > aassettings.phys_falldelta5) *traveltime += aassettings.rs_falldamage5;
+			if (delta > aassettings.phys_falldelta10) *traveltime += aassettings.rs_falldamage10;
+		} //end if
+		return areanum;
+	} //end for
+	botimport.Print(PRT_ERROR, "teleporters send each other around (%s)\n", target);
+	return 0;
+} //end of the function AAS_TeleporterDestination
+//===========================================================================
+// Quake II: true if a trigger_always removes the entity as the level starts.
+// Of a misc_teleporter that takes the solid pad away, its trigger stays
+//
+// Parameter:				ent			: BSP entity
+// Returns:				-
+// Changes Globals:		-
+//===========================================================================
+static int AAS_RemovedAtStart(int ent)
+{
+	int i;
+	char classname[MAX_EPAIRKEY], targetname[MAX_EPAIRKEY], killtarget[MAX_EPAIRKEY];
+
+	if (!AAS_ValueForBSPEpairKey(ent, "targetname", targetname, MAX_EPAIRKEY)) return false;
+	for (i = AAS_NextBSPEntity(0); i; i = AAS_NextBSPEntity(i))
+	{
+		if (!AAS_ValueForBSPEpairKey(i, "classname", classname, MAX_EPAIRKEY)) continue;
+		if (strcmp(classname, "trigger_always")) continue;
+		if (!AAS_ValueForBSPEpairKey(i, "killtarget", killtarget, MAX_EPAIRKEY)) continue;
+		if (!Q_stricmp(killtarget, targetname)) return true;
+	} //end for
+	return false;
+} //end of the function AAS_RemovedAtStart
+//===========================================================================
+// Quake II: links from a misc_teleporter to its destination.  bspc makes
+// teleporter areas where a player touches the trigger.  Where the trigger or
+// the pad is over the head of the bot it has to jump, from the floor below
+//
+// Parameter:				ent			: BSP entity of the teleporter
+// Returns:				-
+// Changes Globals:		-
+//===========================================================================
+static void AAS_Reachability_MiscTeleporter(int ent)
+{
+	int i, area2num, traveltime, areas[MAX_PADAREAS + 1], numareas, onfloor;
+	float height;
+	char target[MAX_EPAIRKEY];
+	vec3_t origin, destorigin, mins, maxs, mid, end;
+	aas_lreachability_t *lreach;
+	aas_link_t *linked, *link;
+
+	if (!AAS_VectorForBSPEpairKey(ent, "origin", origin))
+	{
+		botimport.Print(PRT_ERROR, "misc_teleporter without origin\n");
+		return;
+	} //end if
+	if (!AAS_ValueForBSPEpairKey(ent, "target", target, MAX_EPAIRKEY))
+	{
+		botimport.Print(PRT_ERROR, "misc_teleporter at %1.0f %1.0f %1.0f without target\n",
+							origin[0], origin[1], origin[2]);
+		return;
+	} //end if
+	area2num = AAS_TeleporterDestination(target, destorigin, &traveltime);
+	if (!area2num) return;
+	//the trigger is 8 around the origin and 8 to 24 above it.  The game takes it
+	//1 larger to all sides, and the player who touches it too (sv_world.c
+	//SV_LinkEdict).  boss2 has two behind thin walls, for somebody who leans
+	//against the wall
+	VectorSet(mins, origin[0] - 10, origin[1] - 10, origin[2] + 6);
+	VectorSet(maxs, origin[0] + 10, origin[1] + 10, origin[2] + 26);
+	VectorSet(mid, origin[0], origin[1], origin[2] + 16);
+	//link an invalid (-1) entity
+	linked = AAS_LinkEntityClientBBox(mins, maxs, -1, PRESENCE_NORMAL);
+	numareas = 0;
+	onfloor = false;
+	for (link = linked; link; link = link->next_area)
+	{
+		if (!AAS_AreaTeleporter(link->areanum)) continue;
+		if (AAS_AreaGrounded(link->areanum) || AAS_AreaSwim(link->areanum)) onfloor = true;
+		if (numareas < MAX_PADAREAS) areas[numareas++] = link->areanum;
+	} //end for
+	//unlink the invalid entity
+	AAS_UnlinkFromAreas(linked);
+	//not in reach from the floor: how high the origin may be over the one of a
+	//bot that jumps up to the trigger, whose head is 32 higher and has to get to
+	//8, or onto the solid pad, whose top is 16 below
+	if (!onfloor)
+	{
+		if (AAS_RemovedAtStart(ent)) height = aassettings.phys_maxbarrier + 24;
+		else height = aassettings.phys_maxbarrier - 7;
+		areas[numareas] = AAS_DropIntoArea(origin, 0, height, end);
+		if (areas[numareas] && AAS_AreaGrounded(areas[numareas])) numareas++;
+	} //end if
+	if (!numareas)
+	{
+		botimport.Print(PRT_WARNING, "no way onto the misc_teleporter at %1.0f %1.0f %1.0f\n",
+							origin[0], origin[1], origin[2]);
+		return;
+	} //end if
+	//
+	for (i = 0; i < numareas; i++)
+	{
+		if (areas[i] == area2num) continue;
+		//create a new reachability link
+		lreach = AAS_AllocReachability();
+		if (!lreach) break;
+		lreach->areanum = area2num;
+		lreach->facenum = 0;
+		lreach->edgenum = 0;
+		VectorCopy(mid, lreach->start);
+		VectorCopy(destorigin, lreach->end);
+		lreach->traveltype = TRAVEL_TELEPORT;
+		lreach->traveltype |= AAS_TravelFlagsForTeam(ent);
+		lreach->traveltime = aassettings.rs_teleport + traveltime;
+		lreach->next = areareachability[areas[i]];
+		areareachability[areas[i]] = lreach;
+		//
+		reach_teleport++;
+	} //end for
+} //end of the function AAS_Reachability_MiscTeleporter
+//===========================================================================
 //
 // Parameter:			-
 // Returns:				-
@@ -2998,7 +3256,7 @@ void AAS_Reachability_Teleport(void)
 	int area1num, area2num;
 	char target[MAX_EPAIRKEY], targetname[MAX_EPAIRKEY];
 	char classname[MAX_EPAIRKEY], model[MAX_EPAIRKEY];
-	int ent, dest, q2teleporter;
+	int ent, dest;
 	float angle;
 	vec3_t origin, destorigin, mins, maxs, end, angles;
 	vec3_t mid, velocity, cmdmove;
@@ -3010,7 +3268,6 @@ void AAS_Reachability_Teleport(void)
 	for (ent = AAS_NextBSPEntity(0); ent; ent = AAS_NextBSPEntity(ent))
 	{
 		if (!AAS_ValueForBSPEpairKey(ent, "classname", classname, MAX_EPAIRKEY)) continue;
-		q2teleporter = false;
 		if (!strcmp(classname, "trigger_multiple"))
 		{
 			AAS_ValueForBSPEpairKey(ent, "model", model, MAX_EPAIRKEY);
@@ -3068,20 +3325,8 @@ void AAS_Reachability_Teleport(void)
 		//(g_misc.c SP_misc_teleporter), with no brush to give it a teleporter area
 		else if (!strcmp(classname, "misc_teleporter"))
 		{
-			if (!AAS_VectorForBSPEpairKey(ent, "origin", origin))
-			{
-				botimport.Print(PRT_ERROR, "misc_teleporter without origin\n");
-				continue;
-			} //end if
-			if (!AAS_ValueForBSPEpairKey(ent, "target", target, MAX_EPAIRKEY))
-			{
-				botimport.Print(PRT_ERROR, "misc_teleporter at %1.0f %1.0f %1.0f without target\n",
-									origin[0], origin[1], origin[2]);
-				continue;
-			} //end if
-			VectorSet(mins, -8, -8, 8);
-			VectorSet(maxs, 8, 8, 24);
-			q2teleporter = true;
+			AAS_Reachability_MiscTeleporter(ent);
+			continue;
 		} //end else if
 		else
 		{
@@ -3113,29 +3358,8 @@ void AAS_Reachability_Teleport(void)
 		} //end if
 		//
 		area2num = AAS_PointAreaNum(destorigin);
-		//a Quake II teleporter drops the player at the destination without
-		//velocity (g_misc.c teleporter_touch)
-		if (q2teleporter)
-		{
-			destorigin[2] += 24;
-			VectorCopy(destorigin, end);
-			end[2] -= 100;
-			trace = AAS_TraceClientBBox(destorigin, end, PRESENCE_CROUCH, -1);
-			if (trace.startsolid)
-			{
-				botimport.Print(PRT_ERROR, "teleporter destination (%s) in solid\n", target);
-				continue;
-			} //end if
-			VectorCopy(trace.endpos, destorigin);
-			area2num = AAS_PointAreaNum(destorigin);
-			if (!area2num)
-			{
-				botimport.Print(PRT_ERROR, "teleporter destination (%s) not in an area\n", target);
-				continue;
-			} //end if
-		} //end if
 		//if not teleported into a teleporter or into a jumppad
-		else if (!AAS_AreaTeleporter(area2num) && !AAS_AreaJumpPad(area2num))
+		if (!AAS_AreaTeleporter(area2num) && !AAS_AreaJumpPad(area2num))
 		{
 			VectorCopy(destorigin, end);
 			end[2] -= 64;
@@ -3197,14 +3421,7 @@ void AAS_Reachability_Teleport(void)
 		for (link = areas; link; link = link->next_area)
 		{
 			//if (!AAS_AreaGrounded(link->areanum)) continue;
-			//a Quake II teleporter has no area of its own: take the floor it
-			//stands on
-			if (q2teleporter)
-			{
-				if (!AAS_AreaGrounded(link->areanum)) continue;
-				if (link->areanum == area2num) continue;
-			} //end if
-			else if (!AAS_AreaTeleporter(link->areanum)) continue;
+			if (!AAS_AreaTeleporter(link->areanum)) continue;
 			//
 			area1num = link->areanum;
 			//create a new reachability link
@@ -4911,7 +5128,7 @@ void AAS_Reachability_WalkOffLedge(int areanum)
 	aas_edge_t *edge;
 	aas_plane_t *plane;
 	vec_t *v1, *v2;
-	vec3_t sharededgevec, mid, dir, testend;
+	vec3_t sharededgevec, mid, dir, testend, points[10];
 	aas_lreachability_t *lreach;
 	aas_trace_t trace;
 
@@ -5013,6 +5230,15 @@ void AAS_Reachability_WalkOffLedge(int areanum)
 							break;
 						} //end if
 						reachareanum = AAS_PointAreaNum(trace.endpos);
+						//into the trigger of a teleporter on the way down
+						numareas = AAS_TraceAreas(mid, trace.endpos, areas, points, ARRAY_LEN(areas));
+						for (p = 0; p < numareas; p++)
+						{
+							if (!AAS_AreaTeleporter(areas[p])) continue;
+							reachareanum = areas[p];
+							VectorCopy(points[p], trace.endpos);
+							break;
+						} //end for
 						if (reachareanum == areanum)
 						{
 							//Log_Write("area %d: same area\r\n", areanum);
@@ -5023,7 +5249,8 @@ void AAS_Reachability_WalkOffLedge(int areanum)
 							//Log_Write("area %d: reachability already exists\r\n", areanum);
 							break;
 						} //end if
-						if (!AAS_AreaGrounded(reachareanum) && !AAS_AreaSwim(reachareanum))
+						if (!AAS_AreaGrounded(reachareanum) && !AAS_AreaSwim(reachareanum) &&
+							!AAS_AreaTeleporter(reachareanum))
 						{
 							//Log_Write("area %d, reach area %d: not grounded and not swim\r\n", areanum, reachareanum);
 							break;
@@ -5036,6 +5263,7 @@ void AAS_Reachability_WalkOffLedge(int areanum)
 							break;
 						} //end if
 						//if not going through a cluster portal
+						if (AAS_AreaTeleporter(reachareanum)) VectorCopy(trace.endpos, testend);
 						numareas = AAS_TraceAreas(mid, testend, areas, NULL, ARRAY_LEN(areas));
 						for (p = 0; p < numareas; p++)
 							if (AAS_AreaClusterPortal(areas[p]))
@@ -5055,7 +5283,8 @@ void AAS_Reachability_WalkOffLedge(int areanum)
 						VectorCopy(trace.endpos, lreach->end);
 						lreach->traveltype = TRAVEL_WALKOFFLEDGE;
 						lreach->traveltime = aassettings.rs_startwalkoffledge + fabs(mid[2] - trace.endpos[2]) * 50 / aassettings.phys_gravity;
-						if (!AAS_AreaSwim(reachareanum) && !AAS_AreaJumpPad(reachareanum))
+						if (!AAS_AreaSwim(reachareanum) && !AAS_AreaJumpPad(reachareanum) &&
+							!AAS_AreaTeleporter(reachareanum))
 						{
 							if (AAS_FallDelta(mid[2] - trace.endpos[2]) > aassettings.phys_falldelta5)
 							{
@@ -5230,8 +5459,9 @@ int AAS_ContinueInitReachability(float time)
 		//create additional walk off ledge reachabilities for every area
 		for (i = 1; i < aasworld.numareas; i++)
 		{
-			//only create jumppad reachabilities from jumppad areas
-			if (aasworld.areasettings[i].contents & AREACONTENTS_JUMPPAD)
+			//only create jumppad reachabilities from jumppad areas, and only
+			//teleports from teleporter areas
+			if (aasworld.areasettings[i].contents & (AREACONTENTS_TELEPORTER|AREACONTENTS_JUMPPAD))
 			{
 				continue;
 			} //end if

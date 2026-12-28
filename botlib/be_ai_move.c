@@ -2108,7 +2108,7 @@ bot_moveresult_t BotTravel_Ladder(bot_movestate_t *ms, aas_reachability_t *reach
 bot_moveresult_t BotTravel_Teleport(bot_movestate_t *ms, aas_reachability_t *reach)
 {
 	vec3_t hordir;
-	float dist;
+	float dist, height;
 	bot_moveresult_t_cleared( result );
 
 	//if the bot is being teleported
@@ -2120,6 +2120,25 @@ bot_moveresult_t BotTravel_Teleport(bot_movestate_t *ms, aas_reachability_t *rea
 	dist = VectorNormalize(hordir);
 	//
 	BotCheckBlocked(ms, hordir, true, &result);
+	//Quake II: a misc_teleporter has a solid pad, 32 to all sides, its top 32
+	//below the middle of the trigger.  Where it hovers too high over the floor
+	//to step onto, jump
+	height = (reach->start[2] - 32) - (ms->origin[2] - 24);
+	if (result.blocked && (ms->moveflags & MFL_ONGROUND) && dist < 64 &&
+		height > sv_maxstep->value && height < 45)
+	{
+		result.blocked = false;
+		result.blockentity = 0;
+		EA_Jump(ms->client);
+		dist = 64;
+	} //end if
+	//where a trigger_always took the pad away the trigger, which starts 8 below
+	//its middle, can be over the bot's head
+	else if ((ms->moveflags & MFL_ONGROUND) && dist < 16 &&
+		reach->start[2] - 8 > ms->origin[2] + 32 + 2)
+	{
+		EA_Jump(ms->client);
+	} //end else if
 
 	if (dist < 30) EA_Move(ms->client, hordir, 200);
 	else EA_Move(ms->client, hordir, 400);
@@ -2129,6 +2148,29 @@ bot_moveresult_t BotTravel_Teleport(bot_movestate_t *ms, aas_reachability_t *rea
 	VectorCopy(hordir, result.movedir);
 	return result;
 } //end of the function BotTravel_Teleport
+//===========================================================================
+// Quake II: in the air next to the pad of a teleporter, after the jump onto it
+//
+// Parameter:				-
+// Returns:					-
+// Changes Globals:		-
+//===========================================================================
+bot_moveresult_t BotFinishTravel_Teleport(bot_movestate_t *ms, aas_reachability_t *reach)
+{
+	vec3_t hordir;
+	bot_moveresult_t_cleared( result );
+
+	//if the bot is being teleported
+	if (ms->moveflags & MFL_TELEPORTED) return result;
+	//after the teleport the pad is somewhere else
+	VectorSubtract(reach->start, ms->origin, hordir);
+	if (fabs(hordir[0]) > 64 || fabs(hordir[1]) > 64 || fabs(hordir[2]) > 64) return result;
+	hordir[2] = 0;
+	VectorNormalize(hordir);
+	EA_Move(ms->client, hordir, 400);
+	VectorCopy(hordir, result.movedir);
+	return result;
+} //end of the function BotFinishTravel_Teleport
 //===========================================================================
 // Q2: where to wait for a plat that is not down: the reachability start, but
 // clear of the plat's floor plan.  A reachability from the middle of the plat
@@ -3890,7 +3932,7 @@ void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, in
 				case TRAVEL_JUMP: *result = BotFinishTravel_Jump(ms, &reach); break;
 				case TRAVEL_SWIM: *result = BotTravel_Swim(ms, &reach); break;
 				case TRAVEL_WATERJUMP: *result = BotFinishTravel_WaterJump(ms, &reach); break;
-				case TRAVEL_TELEPORT: /*do nothing*/ break;
+				case TRAVEL_TELEPORT: *result = BotFinishTravel_Teleport(ms, &reach); break;
 				case TRAVEL_ELEVATOR: *result = BotFinishTravel_Elevator(ms, &reach); break;
 				case TRAVEL_GRAPPLEHOOK: *result = BotTravel_Grapple(ms, &reach); break;
 				case TRAVEL_ROCKETJUMP:

@@ -1119,7 +1119,7 @@ static int Q2_WorldPointContents(vec3_t p)
 	return dleafs[-1 - nodenum].contents;
 } //end of the function Q2_WorldPointContents
 
-static void Q2_CreateLavaBox(vec3_t mins, vec3_t maxs)
+static void Q2_CreateBox(vec3_t mins, vec3_t maxs, int contents)
 {
 	mapbrush_t *b;
 	side_t *side;
@@ -1145,15 +1145,15 @@ static void Q2_CreateLavaBox(vec3_t mins, vec3_t maxs)
 			VectorClear(normal);
 			normal[i] = j ? -1 : 1;
 			side->planenum = FindFloatPlane(normal, j ? -mins[i] : maxs[i]);
-			side->contents = CONTENTS_LAVA;
+			side->contents = contents;
 			side->flags = SFL_TEXTURED;
 			nummapbrushsides++;
 			b->numsides++;
 		} //end for
 	} //end for
-	b->contents = CONTENTS_LAVA;
+	b->contents = contents;
 	AAS_CreateMapBrushes(b, &entities[0], false);
-} //end of the function Q2_CreateLavaBox
+} //end of the function Q2_CreateBox
 
 int Q2_TimerSwitched(char *targetname)
 {
@@ -1243,7 +1243,7 @@ static void Q2_CreateLaserHazards(void)
 				mins[k] = (p[k] < q[k] ? p[k] : q[k]) - width;
 				maxs[k] = (p[k] > q[k] ? p[k] : q[k]) + width;
 			} //end for
-			Q2_CreateLavaBox(mins, maxs);
+			Q2_CreateBox(mins, maxs, CONTENTS_LAVA);
 		} //end for
 		n++;
 	} //end for
@@ -1287,6 +1287,71 @@ void Q2_DoorMove(entity_t *mapent, vec3_t move)
 	} //end for
 	VectorScale(move, distance, move);
 } //end of the function Q2_DoorMove
+//===========================================================================
+//game_q3/surfaceflags.h, as aas_map.c uses it.  The rest of that file clashes
+//with Q2's own flags in here
+#define CONTENTS_TELEPORTER			0x40000
+//===========================================================================
+// Q2: the game gives a misc_teleporter an invisible trigger over its pad
+// (g_misc.c SP_misc_teleporter).  The BSP file has no brush for it, so make
+// one with teleporter contents, like the one of a trigger_teleport: whoever
+// touches it is gone, and no route leads across.  qkeep's bots kept walking
+// into those next to their way, q2dm6's fell through one below a ledge.
+//
+// Many maps hide the pad: a trigger_always removes it as the level starts.
+// The trigger is an entity of its own and stays, in front of a gate that the
+// map has already.
+//===========================================================================
+static int Q2_RemovedAtStart(entity_t *mapent)
+{
+	int i;
+	char *targetname;
+
+	targetname = ValueForKey(mapent, "targetname");
+	if (!targetname[0]) return false;
+	for (i = 0; i < num_entities; i++)
+	{
+		if (strcmp(ValueForKey(&entities[i], "classname"), "trigger_always")) continue;
+		if (!Q_stricmp(ValueForKey(&entities[i], "killtarget"), targetname)) return true;
+	} //end for
+	return false;
+} //end of the function Q2_RemovedAtStart
+
+static void Q2_CreateTeleporterTriggers(void)
+{
+	int i, k, n, height;
+	vec3_t origin, mins, maxs, p;
+	entity_t *mapent;
+
+	n = 0;
+	for (i = 0; i < num_entities; i++)
+	{
+		mapent = &entities[i];
+		if (strcmp(ValueForKey(mapent, "classname"), "misc_teleporter")) continue;
+		if (!ValueForKey(mapent, "target")[0] || !ValueForKey(mapent, "origin")[0]) continue;
+		GetVectorForKey(mapent, "origin", origin);
+		//the pad is solid, 8 high, its bottom 24 below the origin.  Where it
+		//hovers a little a bot has to jump onto it instead of walking into the
+		//trigger, see AAS_Reachability_MiscTeleporter
+		VectorCopy(origin, p);
+		for (height = 0; height <= 25; height++)
+		{
+			p[2] = origin[2] - 24 - height;
+			if (Q2_WorldPointContents(p) & (CONTENTS_SOLID|CONTENTS_WINDOW|CONTENTS_PLAYERCLIP)) break;
+		} //end for
+		if (height > 10 && height <= 25 && !Q2_RemovedAtStart(mapent)) continue;
+		//8 around the origin and 8 to 24 above it.  The game takes a trigger 1
+		//larger to all sides, and the player who touches it too
+		for (k = 0; k < 3; k++)
+		{
+			mins[k] = origin[k] + (k == 2 ? 6 : -10);
+			maxs[k] = origin[k] + (k == 2 ? 26 : 10);
+		} //end for
+		Q2_CreateBox(mins, maxs, CONTENTS_TELEPORTER);
+		n++;
+	} //end for
+	Log_Print("%6d misc_teleporter triggers\n", n);
+} //end of the function Q2_CreateTeleporterTriggers
 //===========================================================================
 // Q2: a deathmatch game spawns nothing with spawnflags 2048 (g_spawn.c
 // SpawnEntities), and deathmatch is all the bots play
@@ -1341,7 +1406,11 @@ void Q2_LoadMapFromBSP(char *filename, int offset, int length)
 	{
 		Q2_ParseBSPEntity(i);
 	} //end for
-	if (create_aas) Q2_CreateLaserHazards();
+	if (create_aas)
+	{
+		Q2_CreateLaserHazards();
+		Q2_CreateTeleporterTriggers();
+	} //end if
 
 	//get the map mins and maxs from the world model
 	ClearBounds(map_mins, map_maxs);
