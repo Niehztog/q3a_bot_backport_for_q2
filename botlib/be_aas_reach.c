@@ -690,6 +690,25 @@ static int AAS_DeadlyFall(int areanum, float distance)
 	return (AAS_FallDelta(distance) - 30) / 2 >= 100;
 } //end of the function AAS_DeadlyFall
 //===========================================================================
+// Q2: the time a bot may lose on a way around a fall.  Quake III adds
+// rs_falldamage10 for one that costs 10 health, which is the most there is.
+// P_FallingDamage takes (delta - 30) / 2, so a bot without a scratch can be
+// down to its last health after one, and one after a fight is dead
+//
+// Parameter:			falldelta	: as AAS_FallDelta has it
+// Returns:				-
+// Changes Globals:		-
+//===========================================================================
+static int AAS_FallTime(float falldelta)
+{
+	float damage;
+
+	if (falldelta <= aassettings.phys_falldelta5) return 0;
+	damage = (falldelta - 30) / 2;
+	if (damage > 100) damage = 100;
+	return damage * aassettings.rs_falldamage10 / 10;
+} //end of the function AAS_FallTime
+//===========================================================================
 //
 // Parameter:			-
 // Returns:				-
@@ -1192,10 +1211,7 @@ int AAS_Reachability_WalkFaceAdjacent(int area1num, int area2num)
 			//fall damage travel time penalties
 			if (!AAS_AreaSwim(area2num) && !AAS_AreaJumpPad(area2num))
 			{
-				if (AAS_FallDelta(falldist) > aassettings.phys_falldelta5)
-					lreach->traveltime += aassettings.rs_falldamage5;
-				if (AAS_FallDelta(falldist) > aassettings.phys_falldelta10)
-					lreach->traveltime += aassettings.rs_falldamage10;
+				lreach->traveltime += AAS_FallTime(AAS_FallDelta(falldist));
 			}
 			lreach->next = areareachability[area1num];
 			areareachability[area1num] = lreach;
@@ -1884,14 +1900,7 @@ int AAS_Reachability_Step_Barrier_WaterJump_WalkOffLedge(int area1num, int area2
 							//if falling from too high and not falling into water
 							if (!AAS_AreaSwim(area2num) && !AAS_AreaJumpPad(area2num))
 							{
-								if (AAS_FallDelta(ground_bestdist) > aassettings.phys_falldelta5)
-								{
-									lreach->traveltime += aassettings.rs_falldamage5;
-								} //end if
-								if (AAS_FallDelta(ground_bestdist) > aassettings.phys_falldelta10)
-								{
-									lreach->traveltime += aassettings.rs_falldamage10;
-								} //end if
+								lreach->traveltime += AAS_FallTime(AAS_FallDelta(ground_bestdist));
 							} //end if
 							lreach->next = areareachability[area1num];
 							areareachability[area1num] = lreach;
@@ -2679,14 +2688,7 @@ int AAS_Reachability_Jump(int area1num, int area2num)
 		//
 		if (!AAS_AreaJumpPad(area2num))
 		{
-			if (AAS_FallDelta(beststart[2] - bestend[2]) > aassettings.phys_falldelta5)
-			{
-				lreach->traveltime += aassettings.rs_falldamage5;
-			} //end if
-			else if (AAS_FallDelta(beststart[2] - bestend[2]) > aassettings.phys_falldelta10)
-			{
-				lreach->traveltime += aassettings.rs_falldamage10;
-			} //end if
+			lreach->traveltime += AAS_FallTime(AAS_FallDelta(beststart[2] - bestend[2]));
 		} //end if
 		lreach->next = areareachability[area1num];
 		areareachability[area1num] = lreach;
@@ -3108,7 +3110,6 @@ static int AAS_DropIntoArea(vec3_t point, int maxheight, float distance, vec3_t 
 static int AAS_TeleporterDestination(char *target, vec3_t endpos, int *traveltime)
 {
 	int i, j, ent, dest, hops, areanum, crouch;
-	float delta;
 	char classname[MAX_EPAIRKEY], targetname[MAX_EPAIRKEY], next[MAX_EPAIRKEY];
 	vec3_t origin, arrival, start, mins, maxs;
 	bsp_trace_t bsptrace;
@@ -3180,12 +3181,7 @@ static int AAS_TeleporterDestination(char *target, vec3_t endpos, int *traveltim
 		if (ent) continue;
 		//
 		if (crouch) *traveltime += TELEPORT_CROUCHTIME;
-		if (!AAS_AreaSwim(areanum))
-		{
-			delta = AAS_FallDelta(arrival[2] - endpos[2]);
-			if (delta > aassettings.phys_falldelta5) *traveltime += aassettings.rs_falldamage5;
-			if (delta > aassettings.phys_falldelta10) *traveltime += aassettings.rs_falldamage10;
-		} //end if
+		if (!AAS_AreaSwim(areanum)) *traveltime += AAS_FallTime(AAS_FallDelta(arrival[2] - endpos[2]));
 		return areanum;
 	} //end for
 	botimport.Print(PRT_ERROR, "teleporters send each other around (%s)\n", target);
@@ -4544,8 +4540,13 @@ void AAS_Reachability_FuncTrain(void)
 #define MAX_PUSHTRIES				12		//starts tried for a goal
 #define PUSH_FLIGHTFRAMES			60		//of 0.1 seconds
 #define PUSH_MAXFALLDELTA			100		//(delta - 30) / 2 is the damage
+#define PUSH_DEADLYFALLDELTA		230		//for a flight into lava, or out of the level
+#define PUSH_MAXTRAVELTIME			10000	//a route adds these up in 16 bits
 #define PUSH_LANDINGDIST			256		//one landing for the ground within this
 #define PUSH_STARTDIST				160		//starts a landing has to work from as well
+#define PUSH_SAFESTEERING			0.85	//of the possible, for a landing to work
+#define PUSH_KICKFRAME				3		//of the flight a hit throws the bot aside in
+#define PUSH_KICKSPEED				120
 
 typedef struct aas_pushtrigger_s
 {
@@ -4632,11 +4633,13 @@ static void AAS_PushSteering(vec3_t origin, vec3_t velocity, vec3_t goal, vec3_t
 // and that steers towards the goal
 //
 // Parameter:			end			: where the bot comes down
-//						falldelta	: how hard, as P_FallingDamage has it
+//						falldelta	: how hard, as P_FallingDamage has it.  Set as
+//									  well when the bot is not to come down there
+//						kick		: the velocity a hit adds on the way, or NULL
 // Returns:				the area the bot comes down in, 0 if it doesn't
 // Changes Globals:		-
 //===========================================================================
-static int AAS_PushFlight(vec3_t start, vec3_t goal, vec3_t end, float *falldelta)
+static int AAS_PushFlight(vec3_t start, vec3_t goal, vec3_t end, float *falldelta, vec3_t kick)
 {
 	int i, landed, areanum;
 	vec3_t org, vel, cmdmove;
@@ -4661,6 +4664,7 @@ static int AAS_PushFlight(vec3_t start, vec3_t goal, vec3_t end, float *falldelt
 			} //end if
 			VectorCopy(push->velocity, vel);
 		} //end if
+		if (kick && i == PUSH_KICKFRAME) VectorAdd(vel, kick, vel);
 		AAS_PushSteering(org, vel, goal, cmdmove);
 		//the prediction starts that much higher
 		org[2] -= 0.25;
@@ -4668,6 +4672,7 @@ static int AAS_PushFlight(vec3_t start, vec3_t goal, vec3_t end, float *falldelt
 									vel, cmdmove, 1, 1, 0.1f,
 									SE_HITGROUND|SE_ENTERWATER|SE_ENTERSLIME|
 									SE_ENTERLAVA|SE_TOUCHTELEPORTER, 0, false)) return 0;
+		if (move.stopevent & (SE_ENTERSLIME|SE_ENTERLAVA)) *falldelta = PUSH_DEADLYFALLDELTA;
 		if (move.stopevent & (SE_ENTERWATER|SE_ENTERSLIME|SE_ENTERLAVA)) return 0;
 		VectorCopy(move.endpos, end);
 		if (move.stopevent & SE_TOUCHTELEPORTER) return move.endarea;
@@ -4820,7 +4825,7 @@ static int AAS_PushLandingArea(aas_link_t *areas, vec3_t start, vec3_t goal, vec
 	int areanum;
 	aas_link_t *link;
 
-	areanum = AAS_PushFlight(start, goal, end, falldelta);
+	areanum = AAS_PushFlight(start, goal, end, falldelta, NULL);
 	if (*falldelta > PUSH_MAXFALLDELTA) return 0;
 	//never back to an area of the same trigger_push
 	for (link = areas; link; link = link->next_area)
@@ -4832,7 +4837,10 @@ static int AAS_PushLandingArea(aas_link_t *areas, vec3_t start, vec3_t goal, vec
 //===========================================================================
 // the time to get to a landing.  The flight is from the start that needs the
 // least steering, but a bot is thrown up from wherever it gets onto the
-// trigger_push.  Starts it does not work from cost another try each
+// trigger_push, and there are others who shoot at it.  Starts it does not work
+// from cost another try each, and any start the time that the health lost on
+// the way down is worth: next to a platform of bfgarena2 there is nothing for
+// 1000 units, and then the end of the level
 //
 // Parameter:			-
 // Returns:				-
@@ -4840,22 +4848,35 @@ static int AAS_PushLandingArea(aas_link_t *areas, vec3_t start, vec3_t goal, vec
 //===========================================================================
 static int AAS_PushTravelTime(aas_pushstart_t *starts, int numstarts, aas_pushlanding_t *landing)
 {
-	int i, numtries, numhits;
+	int i, numtries, numhits, losses, traveltime;
 	float falldelta;
-	vec3_t end;
+	vec3_t end, dir, kick;
 
-	numtries = numhits = 0;
+	//not with the last bit of it: no bot is quite where the prediction has it
+	aassettings.phys_airaccelerate = PUSH_SAFESTEERING;
+	numtries = numhits = losses = 0;
 	for (i = 0; i < numstarts; i++)
 	{
 		if (fabs(starts[i].origin[0] - landing->start[0]) > PUSH_STARTDIST ||
 			fabs(starts[i].origin[1] - landing->start[1]) > PUSH_STARTDIST) continue;
 		numtries++;
-		if (!AAS_PushFlight(starts[i].origin, landing->end, end, &falldelta)) continue;
-		//on something in the way, or next to it
-		if (end[2] > landing->end[2] - aassettings.phys_maxbarrier) numhits++;
+		//every start gets it from another side
+		VectorSet(kick, (i & 1) ? PUSH_KICKSPEED : -PUSH_KICKSPEED, 0, 0);
+		if (i & 2) VectorSet(kick, 0, kick[0], 0);
+		if (AAS_PushFlight(starts[i].origin, landing->end, end, &falldelta, kick))
+		{
+			//on something in the way, or next to it
+			VectorSubtract(end, landing->end, dir);
+			dir[2] = 0;
+			if (end[2] > landing->end[2] - aassettings.phys_maxbarrier &&
+				VectorLength(dir) < PUSH_LANDINGDIST) numhits++;
+		} //end if
+		losses += AAS_FallTime(falldelta);
 	} //end for
+	aassettings.phys_airaccelerate = 1;
 	if (!numhits) numhits = 1;
-	return aassettings.rs_aircontrolledjumppad * numtries / numhits;
+	traveltime = (aassettings.rs_aircontrolledjumppad * numtries + losses) / numhits;
+	return traveltime < PUSH_MAXTRAVELTIME ? traveltime : PUSH_MAXTRAVELTIME;
 } //end of the function AAS_PushTravelTime
 //===========================================================================
 // tests flights of a trigger_push towards a goal, from the starts that need
@@ -5025,10 +5046,6 @@ static int AAS_Reachability_SteeredJumpPad(int ent, aas_link_t *areas, vec3_t ab
 			lreach->traveltype = TRAVEL_JUMPPAD;
 			lreach->traveltype |= AAS_TravelFlagsForTeam(ent);
 			lreach->traveltime = traveltime;
-			if (landing->falldelta > aassettings.phys_falldelta5)
-				lreach->traveltime += aassettings.rs_falldamage5;
-			if (landing->falldelta > aassettings.phys_falldelta10)
-				lreach->traveltime += aassettings.rs_falldamage10;
 			lreach->next = areareachability[link->areanum];
 			areareachability[link->areanum] = lreach;
 			//
@@ -5735,7 +5752,8 @@ void AAS_Reachability_WalkOffLedge(int areanum)
 						VectorMA(mid, 8, dir, mid);
 						//
 						VectorCopy(mid, testend);
-						testend[2] -= 1000;
+						//Q2: down to the ground, on border that is 2700 units further
+						testend[2] -= 8192;
 						trace = AAS_TraceClientBBox(mid, testend, PRESENCE_CROUCH, -1);
 						//
 						if (trace.startsolid)
@@ -5791,7 +5809,9 @@ void AAS_Reachability_WalkOffLedge(int areanum)
 							if (!move.stopevent || (move.stopevent & (SE_ENTERSLIME|SE_ENTERLAVA))) break;
 						} //end if
 						//if not going through a cluster portal
-						if (AAS_AreaTeleporter(reachareanum)) VectorCopy(trace.endpos, testend);
+						if (AAS_AreaTeleporter(reachareanum) || trace.endpos[2] < mid[2] - 1000)
+							VectorCopy(trace.endpos, testend);
+						else testend[2] = mid[2] - 1000;
 						numareas = AAS_TraceAreas(mid, testend, areas, NULL, ARRAY_LEN(areas));
 						for (p = 0; p < numareas; p++)
 							if (AAS_AreaClusterPortal(areas[p]))
@@ -5815,14 +5835,7 @@ void AAS_Reachability_WalkOffLedge(int areanum)
 						if (!AAS_AreaSwim(reachareanum) && !AAS_AreaJumpPad(reachareanum) &&
 							!AAS_AreaTeleporter(reachareanum))
 						{
-							if (AAS_FallDelta(mid[2] - trace.endpos[2]) > aassettings.phys_falldelta5)
-							{
-								lreach->traveltime += aassettings.rs_falldamage5;
-							} //end if
-							else if (AAS_FallDelta(mid[2] - trace.endpos[2]) > aassettings.phys_falldelta10)
-							{
-								lreach->traveltime += aassettings.rs_falldamage10;
-							} //end if
+							lreach->traveltime += AAS_FallTime(AAS_FallDelta(mid[2] - trace.endpos[2]));
 						} //end if
 						lreach->next = areareachability[areanum];
 						areareachability[areanum] = lreach;
