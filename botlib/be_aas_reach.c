@@ -4488,6 +4488,515 @@ void AAS_Reachability_FuncTrain(void)
 	botimport.Print(PRT_MESSAGE, "%6d reach functrain (%d train paths)\n", numreach, aas_numtrainpaths);
 } //end of the function AAS_Reachability_FuncTrain
 //===========================================================================
+// Q2's trigger_push gives whatever touches it the same velocity, every frame
+// until it no longer touches it.  The bot steers on its way, with the 1 Q2
+// accelerates with in the air although pm_airaccelerate is 0.
+//===========================================================================
+#define MAX_PUSHTRIGGERS			256
+#define MAX_PUSHSTARTS				81		//a grid of 9 x 9
+#define MAX_PUSHTRIES				12		//starts tried for a goal
+#define PUSH_FLIGHTFRAMES			60		//of 0.1 seconds
+#define PUSH_MAXFALLDELTA			100		//(delta - 30) / 2 is the damage
+#define PUSH_LANDINGDIST			256		//one landing for the ground within this
+#define PUSH_STARTDIST				160		//starts a landing has to work from as well
+
+typedef struct aas_pushtrigger_s
+{
+	vec3_t mins, maxs;						//a bot with its origin in here touches it
+	vec3_t velocity;
+} aas_pushtrigger_t;
+
+typedef struct aas_pushstart_s
+{
+	vec3_t origin;
+	int numframes;							//frames until the bot is down again
+	float height[PUSH_FLIGHTFRAMES];		//height at the end of every frame
+} aas_pushstart_t;
+
+typedef struct aas_pushlanding_s
+{
+	int areanum;
+	float steering;							//share of the possible steering it needs
+	float falldelta;
+	vec3_t start, end;
+} aas_pushlanding_t;
+
+static aas_pushtrigger_t pushtriggers[MAX_PUSHTRIGGERS];
+static int numpushtriggers;
+//===========================================================================
+// returns the last trigger_push a bot at the given origin touches, or NULL
+//
+// Parameter:			-
+// Returns:				-
+// Changes Globals:		-
+//===========================================================================
+static aas_pushtrigger_t *AAS_TouchedPushTrigger(vec3_t origin)
+{
+	int i, j;
+
+	for (i = numpushtriggers - 1; i >= 0; i--)
+	{
+		for (j = 0; j < 3; j++)
+		{
+			if (origin[j] < pushtriggers[i].mins[j] || origin[j] > pushtriggers[i].maxs[j]) break;
+		} //end for
+		if (j >= 3) return &pushtriggers[i];
+	} //end for
+	return NULL;
+} //end of the function AAS_TouchedPushTrigger
+//===========================================================================
+// the steering of BotFinishTravel_JumpPad: towards the goal from the spot
+// where the bot would come down to the goal's height without it
+//
+// Parameter:			-
+// Returns:				-
+// Changes Globals:		-
+//===========================================================================
+static void AAS_PushSteering(vec3_t origin, vec3_t velocity, vec3_t goal, vec3_t cmdmove)
+{
+	int i;
+	float dist;
+	vec3_t org, vel;
+
+	VectorCopy(origin, org);
+	VectorScale(velocity, 0.1, vel);
+	for (i = 0; i < 50; i++)
+	{
+		vel[2] -= aassettings.phys_gravity * 0.01;
+		//if going down and next position would be below the goal
+		if (vel[2] < 0 && org[2] + vel[2] < goal[2])
+		{
+			VectorMA(org, (goal[2] - org[2]) / vel[2], vel, org);
+			VectorSubtract(goal, org, cmdmove);
+			dist = VectorNormalize(cmdmove);
+			if (dist > 32) dist = 32;
+			VectorScale(cmdmove, 13 * dist, cmdmove);
+			return;
+		} //end if
+		VectorAdd(org, vel, org);
+	} //end for
+	VectorSubtract(goal, origin, cmdmove);
+	cmdmove[2] = 0;
+	VectorNormalize(cmdmove);
+	VectorScale(cmdmove, 400, cmdmove);
+} //end of the function AAS_PushSteering
+//===========================================================================
+// predicts the flight of a bot that a trigger_push throws up at the start
+// and that steers towards the goal
+//
+// Parameter:			end			: where the bot comes down
+//						falldelta	: how hard, as P_FallingDamage has it
+// Returns:				the area the bot comes down in, 0 if it doesn't
+// Changes Globals:		-
+//===========================================================================
+static int AAS_PushFlight(vec3_t start, vec3_t goal, vec3_t end, float *falldelta)
+{
+	int i, landed, areanum;
+	vec3_t org, vel, cmdmove;
+	aas_pushtrigger_t *push;
+	aas_clientmove_t move;
+
+	*falldelta = 0;
+	VectorCopy(start, org);
+	VectorClear(vel);
+	for (i = 0; i < PUSH_FLIGHTFRAMES; i++)
+	{
+		push = AAS_TouchedPushTrigger(org);
+		if (push)
+		{
+			//down on a trigger_push, it throws the bot up again.  It also does
+			//that a little beside its areas, which nobody gets to this way
+			if (i && vel[2] <= 0)
+			{
+				VectorCopy(org, end);
+				areanum = AAS_PointAreaNum(org);
+				return AAS_AreaJumpPad(areanum) ? areanum : 0;
+			} //end if
+			VectorCopy(push->velocity, vel);
+		} //end if
+		AAS_PushSteering(org, vel, goal, cmdmove);
+		//the prediction starts that much higher
+		org[2] -= 0.25;
+		if (!AAS_PredictClientMovement(&move, -1, org, PRESENCE_NORMAL, false,
+									vel, cmdmove, 1, 1, 0.1f,
+									SE_HITGROUND|SE_ENTERWATER|SE_ENTERSLIME|
+									SE_ENTERLAVA|SE_TOUCHTELEPORTER, 0, false)) return 0;
+		if (move.stopevent & (SE_ENTERWATER|SE_ENTERSLIME|SE_ENTERLAVA)) return 0;
+		VectorCopy(move.endpos, end);
+		if (move.stopevent & SE_TOUCHTELEPORTER) return move.endarea;
+		//on its way up the bot can also be that close to the ground
+		landed = (move.stopevent & SE_HITGROUND) && move.velocity[2] <= 0;
+		if (landed) *falldelta = vel[2] * vel[2] * 0.0001;
+		VectorCopy(move.endpos, org);
+		VectorCopy(move.velocity, vel);
+		if (landed)
+		{
+			areanum = AAS_PointAreaNum(org);
+			if (AAS_TouchedPushTrigger(org))
+			{
+				//the push also takes away the fall
+				*falldelta = 0;
+				return AAS_AreaJumpPad(areanum) ? areanum : 0;
+			} //end if
+			if (areanum) return areanum;
+			org[2] += 0.5;
+			return AAS_PointAreaNum(org);
+		} //end if
+	} //end for
+	return 0;
+} //end of the function AAS_PushFlight
+//===========================================================================
+// the spots to test flights of a trigger_push from: a grid over all of where a
+// bot touches it.  In the pit of dark011 there are some of 1024 units, below
+// walkways that only a bot next to them gets on
+//
+// Parameter:			areas		: areas the trigger_push is in
+// Returns:				number of starts
+// Changes Globals:		-
+//===========================================================================
+static int AAS_PushStarts(aas_link_t *areas, vec3_t absmins, vec3_t absmaxs, aas_pushstart_t *starts)
+{
+	int i, j, k, num[2], numstarts, areanum;
+	float vel;
+	vec3_t top, bottom, org;
+	aas_trace_t trace;
+	aas_link_t *link;
+	aas_pushtrigger_t *push;
+	aas_pushstart_t *start;
+
+	for (i = 0; i < 2; i++)
+	{
+		num[i] = 3 + (int) ((absmaxs[i] - absmins[i]) / 128);
+		if (num[i] > 9) num[i] = 9;
+	} //end for
+	numstarts = 0;
+	for (i = 0; i < num[0]; i++)
+	{
+		for (j = 0; j < num[1]; j++)
+		{
+			//from 12 units before one side to 12 units past the other
+			top[0] = absmins[0] - 12 + i * (absmaxs[0] - absmins[0] + 24) / (num[0] - 1);
+			top[1] = absmins[1] - 12 + j * (absmaxs[1] - absmins[1] + 24) / (num[1] - 1);
+			top[2] = (absmins[2] + absmaxs[2]) * 0.5;
+			VectorCopy(top, bottom);
+			bottom[2] = absmins[2] - 24;
+			top[2] += 64;
+			//down to the ground it is on, a trigger_push in the air has none
+			trace = AAS_TraceClientBBox(top, bottom, PRESENCE_CROUCH, -1);
+			if (trace.startsolid || trace.fraction >= 1) bottom[2] = (absmins[2] + absmaxs[2]) * 0.5;
+			else VectorCopy(trace.endpos, bottom);
+			bottom[2] += 0.125;
+			//
+			push = AAS_TouchedPushTrigger(bottom);
+			if (!push) continue;
+			areanum = AAS_PointAreaNum(bottom);
+			for (link = areas; link; link = link->next_area)
+			{
+				if (link->areanum == areanum && AAS_AreaJumpPad(areanum)) break;
+			} //end for
+			if (!link) continue;
+			//
+			start = &starts[numstarts++];
+			VectorCopy(bottom, start->origin);
+			VectorCopy(bottom, org);
+			vel = 0;
+			for (k = 0; k < PUSH_FLIGHTFRAMES; k++)
+			{
+				push = AAS_TouchedPushTrigger(org);
+				if (push && (!k || vel > 0)) vel = push->velocity[2];
+				vel -= aassettings.phys_gravity * 0.1;
+				org[2] += vel * 0.1;
+				start->height[k] = org[2];
+				if (vel < 0 && org[2] < bottom[2]) break;
+			} //end for
+			start->numframes = k;
+		} //end for
+	} //end for
+	return numstarts;
+} //end of the function AAS_PushStarts
+//===========================================================================
+// marks the areas a bot can walk to from an area that a trigger_push reaches
+// as well: they need no flight of their own
+//
+// Parameter:			landings	: number of the landing per area, 0 without one
+//						covered		: the marks
+// Returns:				-
+// Changes Globals:		-
+//===========================================================================
+static void AAS_CoverPushLandings(int areanum, vec3_t origin, int *landings, byte *covered, int *stack)
+{
+	int num;
+	vec3_t dir;
+	aas_lreachability_t *lreach;
+
+	covered[areanum] = true;
+	num = 0;
+	stack[num++] = areanum;
+	while(num > 0)
+	{
+		areanum = stack[--num];
+		for (lreach = areareachability[areanum]; lreach; lreach = lreach->next)
+		{
+			if ((lreach->traveltype & TRAVELTYPE_MASK) != TRAVEL_WALK &&
+				(lreach->traveltype & TRAVELTYPE_MASK) != TRAVEL_CROUCH) continue;
+			if (!landings[lreach->areanum] || covered[lreach->areanum]) continue;
+			VectorSubtract(aasworld.areas[lreach->areanum].center, origin, dir);
+			dir[2] = 0;
+			if (VectorLength(dir) > PUSH_LANDINGDIST) continue;
+			covered[lreach->areanum] = true;
+			stack[num++] = lreach->areanum;
+		} //end for
+	} //end while
+} //end of the function AAS_CoverPushLandings
+//===========================================================================
+//
+// Parameter:			-
+// Returns:				-
+// Changes Globals:		-
+//===========================================================================
+static int AAS_ComparePushLandings(const void *a, const void *b)
+{
+	float s1 = ((const aas_pushlanding_t *) a)->steering;
+	float s2 = ((const aas_pushlanding_t *) b)->steering;
+
+	return (s1 > s2) - (s1 < s2);
+} //end of the function AAS_ComparePushLandings
+//===========================================================================
+// returns the area a steered flight ends in, 0 if that is of no use
+//
+// Parameter:			-
+// Returns:				-
+// Changes Globals:		-
+//===========================================================================
+static int AAS_PushLandingArea(aas_link_t *areas, vec3_t start, vec3_t goal, vec3_t end, float *falldelta)
+{
+	int areanum;
+	aas_link_t *link;
+
+	areanum = AAS_PushFlight(start, goal, end, falldelta);
+	if (*falldelta > PUSH_MAXFALLDELTA) return 0;
+	//never back to an area of the same trigger_push
+	for (link = areas; link; link = link->next_area)
+	{
+		if (link->areanum == areanum && AAS_AreaJumpPad(areanum)) return 0;
+	} //end for
+	return areanum;
+} //end of the function AAS_PushLandingArea
+//===========================================================================
+// the time to get to a landing.  The flight is from the start that needs the
+// least steering, but a bot is thrown up from wherever it gets onto the
+// trigger_push.  Starts it does not work from cost another try each
+//
+// Parameter:			-
+// Returns:				-
+// Changes Globals:		-
+//===========================================================================
+static int AAS_PushTravelTime(aas_pushstart_t *starts, int numstarts, aas_pushlanding_t *landing)
+{
+	int i, numtries, numhits;
+	float falldelta;
+	vec3_t end;
+
+	numtries = numhits = 0;
+	for (i = 0; i < numstarts; i++)
+	{
+		if (fabs(starts[i].origin[0] - landing->start[0]) > PUSH_STARTDIST ||
+			fabs(starts[i].origin[1] - landing->start[1]) > PUSH_STARTDIST) continue;
+		numtries++;
+		if (!AAS_PushFlight(starts[i].origin, landing->end, end, &falldelta)) continue;
+		//on something in the way, or next to it
+		if (end[2] > landing->end[2] - aassettings.phys_maxbarrier) numhits++;
+	} //end for
+	if (!numhits) numhits = 1;
+	return aassettings.rs_aircontrolledjumppad * numtries / numhits;
+} //end of the function AAS_PushTravelTime
+//===========================================================================
+// tests flights of a trigger_push towards a goal, from the starts that need
+// the least steering, and keeps where they come down
+//
+// Parameter:			landings	: number of the landing per area, 0 without one
+// Returns:				the number of landings
+// Changes Globals:		-
+//===========================================================================
+static int AAS_TestPushGoal(aas_link_t *areas, aas_pushstart_t *starts, int numstarts, vec3_t velocity,
+							vec3_t goal, int goalareanum, int *landings,
+							aas_pushlanding_t *landinglist, int numlandings)
+{
+	int i, k, n, areanum, numtries, tries[MAX_PUSHTRIES];
+	float time, dist, reach, speed, falldelta, steering[MAX_PUSHTRIES];
+	float *start;
+	vec3_t dir, end, end2;
+	aas_pushlanding_t *landing;
+
+	speed = sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+	numtries = 0;
+	for (i = 0; i < numstarts; i++)
+	{
+		//never further down
+		if (goal[2] < starts[i].origin[2] - 1) continue;
+		//the time until the bot is down at that height
+		for (n = starts[i].numframes - 1; n >= 0; n--)
+		{
+			if (starts[i].height[n] >= goal[2]) break;
+		} //end for
+		if (n < 0) continue;
+		time = (n + 1.5) * 0.1;
+		//how far it gets by steering
+		reach = aassettings.phys_maxwalkvelocity * (time > 1 ? time - 0.5 : 0.5 * time * time);
+		VectorSubtract(goal, starts[i].origin, dir);
+		VectorMA(dir, -time, velocity, dir);
+		dir[2] = 0;
+		dist = VectorLength(dir);
+		//a wall can take the horizontal velocity of the push away
+		if (dist > reach + speed * time) continue;
+		dist /= reach;
+		//
+		if (numtries >= MAX_PUSHTRIES && dist >= steering[numtries-1]) continue;
+		if (numtries < MAX_PUSHTRIES) numtries++;
+		for (k = numtries - 1; k > 0 && steering[k-1] > dist; k--)
+		{
+			steering[k] = steering[k-1];
+			tries[k] = tries[k-1];
+		} //end for
+		steering[k] = dist;
+		tries[k] = i;
+	} //end for
+	for (i = 0; i < numtries; i++)
+	{
+		if (landings[goalareanum] && steering[i] >= landinglist[landings[goalareanum]-1].steering) break;
+		start = starts[tries[i]].origin;
+		areanum = AAS_PushLandingArea(areas, start, goal, end, &falldelta);
+		if (!areanum) continue;
+		if (areanum == goalareanum) VectorCopy(goal, end);
+		else
+		{
+			//somewhere else, and there again if the bot steers for that spot?
+			if (landings[areanum]) continue;
+			if (AAS_PushLandingArea(areas, start, end, end2, &falldelta) != areanum) continue;
+		} //end else
+		if (!landings[areanum]) landings[areanum] = ++numlandings;
+		landing = &landinglist[landings[areanum]-1];
+		landing->areanum = areanum;
+		landing->steering = steering[i];
+		landing->falldelta = falldelta;
+		VectorCopy(start, landing->start);
+		VectorCopy(end, landing->end);
+	} //end for
+	return numlandings;
+} //end of the function AAS_TestPushGoal
+//===========================================================================
+// creates jump pad reachabilities to the ground a bot gets on if it steers
+//
+// Parameter:			areas		: areas the trigger_push is in
+// Returns:				false if there are no reachabilities left
+// Changes Globals:		-
+//===========================================================================
+static int AAS_Reachability_SteeredJumpPad(int ent, aas_link_t *areas, vec3_t absmins, vec3_t absmaxs, vec3_t velocity)
+{
+	int i, j, area2num, face2num, numstarts, numlandings, *landings, *stack, traveltime, left;
+	byte *covered;
+	float dist, airaccelerate;
+	vec3_t facecenter, origin, dir, goal, point;
+	aas_area_t *area2;
+	aas_plane_t *plane;
+	aas_link_t *link;
+	aas_lreachability_t *lreach;
+	aas_pushstart_t *starts;
+	aas_pushlanding_t *landing, *landinglist;
+
+	starts = (aas_pushstart_t *) GetClearedMemory(MAX_PUSHSTARTS * sizeof(aas_pushstart_t));
+	landinglist = (aas_pushlanding_t *) GetClearedMemory(aasworld.numareas * sizeof(aas_pushlanding_t));
+	landings = (int *) GetClearedMemory(aasworld.numareas * sizeof(int));
+	stack = (int *) GetClearedMemory(aasworld.numareas * sizeof(int));
+	covered = (byte *) GetClearedMemory(aasworld.numareas * sizeof(byte));
+	//
+	airaccelerate = aassettings.phys_airaccelerate;
+	aassettings.phys_airaccelerate = 1;
+	numstarts = AAS_PushStarts(areas, absmins, absmaxs, starts);
+	VectorAdd(absmins, absmaxs, origin);
+	VectorScale(origin, 0.5, origin);
+	numlandings = 0;
+	for (area2num = 1; numstarts && area2num < aasworld.numareas; area2num++)
+	{
+		if (!AAS_AreaGrounded(area2num)) continue;
+		//
+		area2 = &aasworld.areas[area2num];
+		for (i = 0; i < area2->numfaces; i++)
+		{
+			face2num = aasworld.faceindex[area2->firstface + i];
+			//if it is not a ground face
+			if (!(aasworld.faces[abs(face2num)].faceflags & FACE_GROUND)) continue;
+			//get the center of the face
+			AAS_FaceCenter(face2num, facecenter);
+			numlandings = AAS_TestPushGoal(areas, starts, numstarts, velocity, facecenter, area2num,
+											landings, landinglist, numlandings);
+			//the spot of a large floor that is closest
+			plane = &aasworld.planes[aasworld.faces[abs(face2num)].planenum];
+			VectorSubtract(origin, facecenter, dir);
+			dir[2] = 0;
+			dist = VectorNormalize(dir);
+			VectorCopy(facecenter, goal);
+			for (j = 32; j < dist; j += 16)
+			{
+				VectorMA(facecenter, j, dir, point);
+				point[2] = (plane->dist - plane->normal[0] * point[0] - plane->normal[1] * point[1]) / plane->normal[2] + 1;
+				if (AAS_PointAreaNum(point) != area2num) break;
+				VectorMA(facecenter, j - 16, dir, goal);
+				goal[2] = (plane->dist - plane->normal[0] * goal[0] - plane->normal[1] * goal[1]) / plane->normal[2];
+			} //end for
+			if (j <= 48) continue;
+			numlandings = AAS_TestPushGoal(areas, starts, numstarts, velocity, goal, area2num,
+											landings, landinglist, numlandings);
+		} //end for
+	} //end for
+	//
+	qsort(landinglist, numlandings, sizeof(aas_pushlanding_t), AAS_ComparePushLandings);
+	left = true;
+	for (i = 0; i < numlandings && left; i++)
+	{
+		landing = &landinglist[i];
+		if (covered[landing->areanum]) continue;
+		AAS_CoverPushLandings(landing->areanum, landing->end, landings, covered, stack);
+		traveltime = AAS_PushTravelTime(starts, numstarts, landing);
+		for (link = areas; link; link = link->next_area)
+		{
+			if (!AAS_AreaJumpPad(link->areanum)) continue;
+			if (AAS_ReachabilityExists(link->areanum, landing->areanum)) continue;
+			lreach = AAS_AllocReachability();
+			if (!lreach)
+			{
+				left = false;
+				break;
+			} //end if
+			lreach->areanum = landing->areanum;
+			//NOTE: the facenum is the Z velocity
+			lreach->facenum = velocity[2];
+			//NOTE: the edgenum is the horizontal velocity
+			lreach->edgenum = sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+			VectorCopy(landing->start, lreach->start);
+			VectorCopy(landing->end, lreach->end);
+			lreach->traveltype = TRAVEL_JUMPPAD;
+			lreach->traveltype |= AAS_TravelFlagsForTeam(ent);
+			lreach->traveltime = traveltime;
+			if (landing->falldelta > aassettings.phys_falldelta5)
+				lreach->traveltime += aassettings.rs_falldamage5;
+			if (landing->falldelta > aassettings.phys_falldelta10)
+				lreach->traveltime += aassettings.rs_falldamage10;
+			lreach->next = areareachability[link->areanum];
+			areareachability[link->areanum] = lreach;
+			//
+			reach_jumppad++;
+		} //end for
+	} //end for
+	aassettings.phys_airaccelerate = airaccelerate;
+	FreeMemory(covered);
+	FreeMemory(stack);
+	FreeMemory(landings);
+	FreeMemory(landinglist);
+	FreeMemory(starts);
+	return left;
+} //end of the function AAS_Reachability_SteeredJumpPad
+//===========================================================================
 //
 // Parameter:			-
 // Returns:				-
@@ -4495,16 +5004,13 @@ void AAS_Reachability_FuncTrain(void)
 //===========================================================================
 void AAS_Reachability_JumpPad(void)
 {
-	int face2num, i, ret, area2num, visualize, ent, bot_visualizejumppads;
+	int i, area2num, ent, linked, bot_visualizejumppads;
 	//int modelnum, ent2;
 	//float dist, time, height, gravity, forward;
-	float speed, zvel;
 	//float hordist;
-	aas_face_t *face2;
-	aas_area_t *area2;
 	aas_lreachability_t *lreach;
-	vec3_t areastart, facecenter, dir, cmdmove;
-	vec3_t velocity, absmins, absmaxs;
+	vec3_t areastart, cmdmove;
+	vec3_t velocity, movevelocity, absmins, absmaxs, mins, maxs;
 	//vec3_t origin, ent2origin, angles, teststart;
 	aas_clientmove_t move;
 	//aas_trace_t trace;
@@ -4517,6 +5023,20 @@ void AAS_Reachability_JumpPad(void)
 #else
 	bot_visualizejumppads = LibVarValue("bot_visualizejumppads", "0");
 #endif
+	//all of them first: on its way a bot can get into the next one
+	AAS_PresenceTypeBoundingBox(PRESENCE_NORMAL, mins, maxs);
+	numpushtriggers = 0;
+	for (ent = AAS_NextBSPEntity(0); ent && numpushtriggers < MAX_PUSHTRIGGERS; ent = AAS_NextBSPEntity(ent))
+	{
+		if (!AAS_ValueForBSPEpairKey(ent, "classname", classname, MAX_EPAIRKEY)) continue;
+		if (strcmp(classname, "trigger_push")) continue;
+		if (!AAS_GetJumpPadInfo(ent, areastart, absmins, absmaxs, velocity)) continue;
+		VectorSubtract(absmins, maxs, pushtriggers[numpushtriggers].mins);
+		VectorSubtract(absmaxs, mins, pushtriggers[numpushtriggers].maxs);
+		VectorCopy(velocity, pushtriggers[numpushtriggers].velocity);
+		numpushtriggers++;
+	} //end for
+	//
 	for (ent = AAS_NextBSPEntity(0); ent; ent = AAS_NextBSPEntity(ent))
 	{
 		if (!AAS_ValueForBSPEpairKey(ent, "classname", classname, MAX_EPAIRKEY)) continue;
@@ -4616,9 +5136,11 @@ void AAS_Reachability_JumpPad(void)
 		} //end if
 		//
 		botimport.Print(PRT_MESSAGE, "found a trigger_push with velocity %f %f %f\n", velocity[0], velocity[1], velocity[2]);
+		linked = false;
 		//if there is a horizontal velocity check for a reachability without air control
 		if (velocity[0] || velocity[1])
 		{
+			VectorCopy(velocity, movevelocity);
 			VectorSet(cmdmove, 0, 0, 0);
 			//VectorCopy(velocity, cmdmove);
 			//cmdmove[2] = 0;
@@ -4627,7 +5149,7 @@ void AAS_Reachability_JumpPad(void)
 			for (i = 0; i < 20; i++)
 			{
 				AAS_PredictClientMovement(&move, -1, areastart, PRESENCE_NORMAL, false,
-										velocity, cmdmove, 0, 30, 0.1f,
+										movevelocity, cmdmove, 0, 30, 0.1f,
 										SE_HITGROUND|SE_ENTERWATER|SE_ENTERSLIME|
 										SE_ENTERLAVA|SE_HITGROUNDDAMAGE|SE_TOUCHJUMPPAD|SE_TOUCHTELEPORTER, 0, bot_visualizejumppads);
 				area2num = move.endarea;
@@ -4638,7 +5160,7 @@ void AAS_Reachability_JumpPad(void)
 				} //end if
 				if (!link) break;
 				VectorCopy(move.endpos, areastart);
-				VectorCopy(move.velocity, velocity);
+				VectorCopy(move.velocity, movevelocity);
 			} //end for
 			if (area2num && i < 20)
 			{
@@ -4655,9 +5177,9 @@ void AAS_Reachability_JumpPad(void)
 					} //end if
 					lreach->areanum = area2num;
 					//NOTE: the facenum is the Z velocity
-					lreach->facenum = velocity[2];
+					lreach->facenum = movevelocity[2];
 					//NOTE: the edgenum is the horizontal velocity
-					lreach->edgenum = sqrt(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+					lreach->edgenum = sqrt(movevelocity[0] * movevelocity[0] + movevelocity[1] * movevelocity[1]);
 					VectorCopy(areastart, lreach->start);
 					VectorCopy(move.endpos, lreach->end);
 					lreach->traveltype = TRAVEL_JUMPPAD;
@@ -4665,118 +5187,22 @@ void AAS_Reachability_JumpPad(void)
 					lreach->traveltime = aassettings.rs_jumppad;
 					lreach->next = areareachability[link->areanum];
 					areareachability[link->areanum] = lreach;
+					linked = true;
 					//
 					reach_jumppad++;
 				} //end for
 			} //end if
 		} //end if
-		//
-		if (fabs(velocity[0]) > 100 || fabs(velocity[1]) > 100) continue;
-		//check for areas we can reach with air control
-		for (area2num = 1; area2num < aasworld.numareas; area2num++)
+		//a strong horizontal push is made for one place, but it may not get
+		//there without steering: against a wall it ends
+		if (!linked || (fabs(velocity[0]) <= 100 && fabs(velocity[1]) <= 100))
 		{
-			visualize = false;
-			/*
-			if (area2num == 3568)
+			if (velocity[2] > 0 && !AAS_Reachability_SteeredJumpPad(ent, areas, absmins, absmaxs, velocity))
 			{
-				for (link = areas; link; link = link->next_area)
-				{
-					if (link->areanum == 3380)
-					{
-						visualize = true;
-						botimport.Print(PRT_MESSAGE, "bah\n");
-					} //end if
-				} //end for
-			} //end if*/
-			//never try to go back to one of the original jumppad areas
-			//and don't create reachabilities if they already exist
-			for (link = areas; link; link = link->next_area)
-			{
-				if (AAS_ReachabilityExists(link->areanum, area2num)) break;
-				if (AAS_AreaJumpPad(link->areanum))
-				{
-					if (link->areanum == area2num) break;
-				} //end if
+				AAS_UnlinkFromAreas(areas);
+				return;
 			} //end if
-			if (link) continue;
-			//
-			area2 = &aasworld.areas[area2num];
-			for (i = 0; i < area2->numfaces; i++)
-			{
-				face2num = aasworld.faceindex[area2->firstface + i];
-				face2 = &aasworld.faces[abs(face2num)];
-				//if it is not a ground face
-				if (!(face2->faceflags & FACE_GROUND)) continue;
-				//get the center of the face
-				AAS_FaceCenter(face2num, facecenter);
-				//only go higher up
-				if (facecenter[2] < areastart[2]) continue;
-				//get the jumppad jump z velocity
-				zvel = velocity[2];
-				//get the horizontal speed for the jump, if it isn't possible to calculate this
-				//speed
-				ret = AAS_HorizontalVelocityForJump(zvel, areastart, facecenter, &speed);
-				if (ret && speed < 150)
-				{
-					//direction towards the face center
-					VectorSubtract(facecenter, areastart, dir);
-					dir[2] = 0;
-					VectorNormalize(dir);
-					//if (hordist < 1.6 * facecenter[2] - areastart[2])
-					{
-						//get command movement
-						VectorScale(dir, speed, cmdmove);
-						//
-						AAS_PredictClientMovement(&move, -1, areastart, PRESENCE_NORMAL, false,
-													velocity, cmdmove, 30, 30, 0.1f,
-													SE_ENTERWATER|SE_ENTERSLIME|
-													SE_ENTERLAVA|SE_HITGROUNDDAMAGE|
-													SE_TOUCHJUMPPAD|SE_TOUCHTELEPORTER|SE_HITGROUNDAREA, area2num, visualize);
-						//if prediction time wasn't enough to fully predict the movement
-						//don't enter slime or lava and don't fall from too high
-						if (move.frames < 30 && 
-								!(move.stopevent & (SE_ENTERSLIME|SE_ENTERLAVA|SE_HITGROUNDDAMAGE))
-								&& (move.stopevent & (SE_HITGROUNDAREA|SE_TOUCHJUMPPAD|SE_TOUCHTELEPORTER)))
-						{
-							//never go back to the same jumppad
-							for (link = areas; link; link = link->next_area)
-							{
-								if (link->areanum == move.endarea) break;
-							}
-							if (!link)
-							{
-								for (link = areas; link; link = link->next_area)
-								{
-									if (!AAS_AreaJumpPad(link->areanum)) continue;
-									if (AAS_ReachabilityExists(link->areanum, area2num)) continue;
-									//create a jumppad reachability from area1 to area2
-									lreach = AAS_AllocReachability();
-									if (!lreach)
-									{
-										AAS_UnlinkFromAreas(areas);
-										return;
-									} //end if
-									lreach->areanum = move.endarea;
-									//NOTE: the facenum is the Z velocity
-									lreach->facenum = velocity[2];
-									//NOTE: the edgenum is the horizontal velocity
-									lreach->edgenum = sqrt(cmdmove[0] * cmdmove[0] + cmdmove[1] * cmdmove[1]);
-									VectorCopy(areastart, lreach->start);
-									VectorCopy(facecenter, lreach->end);
-									lreach->traveltype = TRAVEL_JUMPPAD;
-									lreach->traveltype |= AAS_TravelFlagsForTeam(ent);
-									lreach->traveltime = aassettings.rs_aircontrolledjumppad;
-									lreach->next = areareachability[link->areanum];
-									areareachability[link->areanum] = lreach;
-									//
-									reach_jumppad++;
-								} //end for
-							}
-						} //end if
-					} //end if
-				} //end for
-			} //end for
-		} //end for
+		} //end if
 		AAS_UnlinkFromAreas(areas);
 	} //end for
 } //end of the function AAS_Reachability_JumpPad
