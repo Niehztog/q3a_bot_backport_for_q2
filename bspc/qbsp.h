@@ -328,6 +328,8 @@ void Q2_ResetMapLoading(void);
 void Q2_LoadMapFile(char *filename);
 //loads a map from a Quake2 bsp file
 void Q2_LoadMapFromBSP(char *filename, int offset, int length);
+//returns true if a func_timer switches the entities with this targetname
+int Q2_TimerSwitched(char *targetname);
 
 //=============================================================================
 // map_q1.c

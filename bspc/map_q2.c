@@ -1143,7 +1143,7 @@ static void Q2_CreateLavaBox(vec3_t mins, vec3_t maxs)
 	AAS_CreateMapBrushes(b, &entities[0], false);
 } //end of the function Q2_CreateLavaBox
 
-static int Q2_TimerSwitched(char *targetname)
+int Q2_TimerSwitched(char *targetname)
 {
 	int i;
 

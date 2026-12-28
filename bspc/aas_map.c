@@ -539,6 +539,16 @@ int AAS_ValidEntity(entity_t *mapent)
 	else if (!strcmp("trigger_hurt", ValueForKey(mapent, "classname")))
 	{
 		//"dmg" is the damage, for instance: "dmg" "666"
+		//Q2: it hurts nobody while it is off, and it can start that way
+		//(spawnflags 1) until something uses it.  kitchen's stove, on top of
+		//which all three spawn points are, waits for somebody to press its
+		//button: taken for lava, no bot ever left it
+		if (loadedmaptype == MAPTYPE_QUAKE2 && (atoi(ValueForKey(mapent, "spawnflags")) & 1) &&
+			!AAS_AlwaysTriggered(ValueForKey(mapent, "targetname")) &&
+			!Q2_TimerSwitched(ValueForKey(mapent, "targetname")))
+		{
+			return false;
+		} //end if
 		return true;
 	} //end else if
 	else if (!strcmp("trigger_push", ValueForKey(mapent, "classname")))
