@@ -231,6 +231,9 @@ extern int maxclients;
 #define Q2_WALKOUT_TIME  1.0f
 #define Q2_DEADEND_TIME 20.0f
 
+/* Seconds a bot pushes against something before it jumps. */
+#define Q2_STUCK_TIME 1.0f
+
 /* Seconds a bot stays on one spot before it counts as wedged in. */
 #define Q2_WEDGED_TIME 10.0f
 
@@ -295,6 +298,8 @@ static float q2_lastweapontime[MAX_CLIENTS];
  * Q2BotUpdateClient. */
 static byte  q2_lastpmflags[MAX_CLIENTS];
 static float q2_waybacktime[MAX_CLIENTS];   /* last seen with a way back */
+static vec3_t q2_stuckorigin[MAX_CLIENTS];  /* see Q2BotUnstick */
+static float q2_stucktime[MAX_CLIENTS];
 static vec3_t q2_restorigin[MAX_CLIENTS];   /* see Q2BotLeaveDeadEnd */
 static float q2_resttime[MAX_CLIENTS];
 
@@ -2639,6 +2644,32 @@ static void Q2BotWalkOut(bot_state_t *bs)
     }
 }
 
+/* A bot that keeps pushing without getting anywhere jumps, like a player
+ * does: in the groove between a slope and a wall (next to qkeep's gates), or
+ * at a step that takes a run which a walking bot does not have (base1). */
+static void Q2BotUnstick(bot_state_t *bs, float thinktime)
+{
+    bot_input_t bi;
+    vec3_t d;
+    int client = bs->client;
+
+    EA_GetInput(client, thinktime, &bi);
+    VectorSubtract(bs->origin, q2_stuckorigin[client], d);
+    if (BotIsDead(bs) || BotIsObserver(bs) || BotIntermission(bs) || bi.speed < 100 ||
+        bs->cur_ps.groundEntityNum == ENTITYNUM_NONE || AAS_Swimming(bs->origin) ||
+        VectorLength(d) > 8 || AAS_Time() < q2_stucktime[client]) {
+        VectorCopy(bs->origin, q2_stuckorigin[client]);
+        q2_stucktime[client] = AAS_Time();
+        return;
+    }
+    if (AAS_Time() < q2_stucktime[client] + Q2_STUCK_TIME) return;
+    /* No jump has got it off the ground: the ceiling is too low. The pad under
+     * one of ven_dm4's spawn points holds whoever stands on it up against it. */
+    if (AAS_Time() > q2_stucktime[client] + 2 * Q2_STUCK_TIME) EA_Crouch(client);
+    else EA_Jump(client);
+    EA_Move(client, bi.dir, 400);
+}
+
 /* A bot that fell into a place without a way back, or got out of the AAS
  * areas altogether, would stay there for the rest of the level. Once nobody is
  * left to fight there it does what a player does, and what Q3's bots do when
@@ -2780,6 +2811,7 @@ static int Q2BotAI(int client, float thinktime)
      * separate priority reconstruction is needed on this side of the
      * bridge. --- */
     Q2BotWalkOut(bs);
+    Q2BotUnstick(bs, thinktime);
     Q2BotCoastBrake(bs, thinktime);
     Com_Memset(&q3input, 0, sizeof(q3input));
     EA_GetInput(client, thinktime, &q3input);
