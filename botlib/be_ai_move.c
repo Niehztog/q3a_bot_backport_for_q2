@@ -90,6 +90,10 @@ typedef struct bot_movestate_s
 #define AVOIDREACH
 #define AVOIDREACH_TIME			6		//avoid links for 6 seconds after use
 #define AVOIDREACH_TRIES		4
+//Q2: contents of a ladder (game_q2/q_shared.h CONTENTS_LADDER), and how far to one
+//side of straight ahead a bot looks for one, in degrees
+#define Q2_CONTENTS_LADDER			0x20000000
+#define LADDER_TURN					5
 //prediction times
 #define PREDICTIONTIME_JUMP	3		//in seconds
 #define PREDICTIONTIME_MOVE	2		//in seconds
@@ -2138,6 +2142,125 @@ bot_moveresult_t BotFinishTravel_Jump(bot_movestate_t *ms, aas_reachability_t *r
 	return result;
 } //end of the function BotFinishTravel_Jump
 //===========================================================================
+// Q2: true if a bot on foot is next to the ladder it goes for.  It can cross
+// another area there, one that knows no way up and would send it back: q2dm4 has
+// one of 16 by 12 units, and bots went in and out of it for up to 46 seconds
+//
+// Parameter:				reach	: the reachability the bot uses
+// Returns:					-
+// Changes Globals:		-
+//===========================================================================
+static int BotAtLadderFoot(bot_movestate_t *ms, aas_reachability_t *reach)
+{
+	if ((reach->traveltype & TRAVELTYPE_MASK) != TRAVEL_LADDER) return false;
+	if (!(ms->moveflags & MFL_ONGROUND) || ms->areanum == reach->areanum) return false;
+	return fabs(reach->start[0] - ms->origin[0]) < 32 && fabs(reach->start[1] - ms->origin[1]) < 32;
+} //end of the function BotAtLadderFoot
+//===========================================================================
+// Q2: what the game finds in front of a player who looks that way.  He climbs if
+// it is a ladder (PM_CheckSpecialMovement).  Tested a little to both sides, as the
+// game rounds the angles
+//
+// Parameter:				yaw		: where he looks
+// Returns:					the contents, 0 if there is nothing
+// Changes Globals:		-
+//===========================================================================
+static int BotContentsInFront(bot_movestate_t *ms, float yaw)
+{
+	int i;
+	vec3_t angles, forward, mins, maxs, end;
+	bsp_trace_t trace;
+
+	AAS_PresenceTypeBoundingBox(ms->presencetype, mins, maxs);
+	for (i = -1; i <= 1; i += 2)
+	{
+		VectorSet(angles, 0, yaw + i, 0);
+		AngleVectors(angles, forward, NULL, NULL);
+		VectorAdd(ms->origin, forward, end);
+		trace = AAS_Trace(ms->origin, mins, maxs, end, ms->entitynum,
+								CONTENTS_SOLID|CONTENTS_PLAYERCLIP|CONTENTS_BODY);
+		if (trace.fraction >= 1) return 0;
+		if (!(trace.contents & Q2_CONTENTS_LADDER)) break;
+	} //end for
+	return trace.contents;
+} //end of the function BotContentsInFront
+//===========================================================================
+// Q2: the way from the bot to the end of a ladder reachability.  That is in the
+// middle of the ladder, where Quake III's bots look, but the game can find something
+// else there.  On q2dm5 two bots next to each other in front of a ladder looked at
+// each other, and all others piled up behind them.  Of a ladder that is flush with
+// a wall it finds the wall if that is on the side the bot comes from, and longfall
+// has one 4 units wide.  Then it is straight into the ladder, a little to the side
+// that is one.  Not on the ground next to a wall: there the way to the middle leads
+// in front of the ladder, and off the ground a bot would slide past it
+//
+// Parameter:				dir		: set to it
+// Returns:					-
+// Changes Globals:		-
+//===========================================================================
+static void BotLadderDir(bot_movestate_t *ms, aas_reachability_t *reach, vec3_t dir)
+{
+	int i, contents;
+	float dist;
+	vec3_t hordir, angles;
+
+	VectorSubtract(reach->end, ms->origin, dir);
+	VectorSet(hordir, dir[0], dir[1], 0);
+	dist = VectorNormalize(hordir);
+	Vector2Angles(hordir, angles);
+	contents = BotContentsInFront(ms, angles[YAW]);
+	if (contents & Q2_CONTENTS_LADDER) return;
+	if ((ms->moveflags & MFL_ONGROUND) && !(contents & CONTENTS_BODY)) return;
+	VectorSubtract(reach->end, reach->start, hordir);
+	hordir[2] = 0;
+	Vector2Angles(hordir, angles);
+	for (i = -1; i <= 1; i += 2)
+	{
+		if (!(BotContentsInFront(ms, angles[YAW] + i * LADDER_TURN) & Q2_CONTENTS_LADDER)) continue;
+		angles[YAW] += i * LADDER_TURN;
+		AngleVectors(angles, hordir, NULL, NULL);
+		dir[0] = dist * hordir[0];
+		dir[1] = dist * hordir[1];
+		return;
+	} //end for
+} //end of the function BotLadderDir
+//===========================================================================
+// Q2: on foot to the ladder.  Quake III's bots look at it and run forward, but
+// it takes them time to turn, and in a fight they look at the enemy: on leray35
+// most of them ran past the ladder and off the edge.  At its foot they wait for
+// the view, as forward is somewhere else until then
+//
+// Parameter:				dir		: set to where the bot walks
+// Returns:					true if it does
+// Changes Globals:		-
+//===========================================================================
+static int BotWalkToLadder(bot_movestate_t *ms, aas_reachability_t *reach, vec3_t dir, bot_moveresult_t *result)
+{
+	float dist, speed;
+	vec3_t hordir, forward;
+
+	if (!(ms->moveflags & MFL_ONGROUND)) return false;
+	VectorSubtract(reach->start, ms->origin, hordir);
+	hordir[2] = 0;
+	dist = VectorNormalize(hordir);
+	speed = dist > 64 ? 400 : 100 + 4 * dist;
+	if (dist <= 8 || (ms->moveflags & MFL_AGAINSTLADDER))
+	{
+		BotLadderDir(ms, reach, hordir);
+		hordir[2] = 0;
+		if (VectorNormalize(hordir) < 1) return false;
+		AngleVectors(ms->viewangles, forward, NULL, NULL);
+		forward[2] = 0;
+		VectorNormalize(forward);
+		if (DotProduct(forward, hordir) > 0.7) return false;
+		speed = 100;
+	} //end if
+	BotCheckBlocked(ms, hordir, true, result);
+	EA_Move(ms->client, hordir, speed);
+	VectorCopy(hordir, dir);
+	return true;
+} //end of the function BotWalkToLadder
+//===========================================================================
 //
 // Parameter:				-
 // Returns:					-
@@ -2157,7 +2280,7 @@ bot_moveresult_t BotTravel_Ladder(bot_movestate_t *ms, aas_reachability_t *reach
 		// || !(ms->moveflags & MFL_ONGROUND))
 	{
 		//botimport.Print(PRT_MESSAGE, "against ladder or not on ground\n");
-		VectorSubtract(reach->end, ms->origin, dir);
+		BotLadderDir(ms, reach, dir);
 		VectorNormalize(dir);
 		//set the ideal view angles, facing the ladder up or down
 		viewdir[0] = dir[0];
@@ -2165,8 +2288,11 @@ bot_moveresult_t BotTravel_Ladder(bot_movestate_t *ms, aas_reachability_t *reach
 		viewdir[2] = 3 * dir[2];
 		Vector2Angles(viewdir, result.ideal_viewangles);
 		//elemantary action
-		EA_Move(ms->client, origin, 0);
-		EA_MoveForward(ms->client);
+		if (!BotWalkToLadder(ms, reach, dir, &result))
+		{
+			EA_Move(ms->client, origin, 0);
+			EA_MoveForward(ms->client);
+		} //end if
 		//set movement view flag so the AI can see the view is focussed
 		result.flags |= MOVERESULT_MOVEMENTVIEW;
 	} //end if
@@ -3845,7 +3971,7 @@ void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, in
 				//or the area changed
 				if (ms->lastgoalareanum != goal->areanum ||
 						ms->reachability_time < AAS_Time() ||
-						ms->lastareanum != ms->areanum)
+						(ms->lastareanum != ms->areanum && !BotAtLadderFoot(ms, &reach)))
 				{
 					reachnum = 0;
 					//botimport.Print(PRT_MESSAGE, "area change or timeout\n");
