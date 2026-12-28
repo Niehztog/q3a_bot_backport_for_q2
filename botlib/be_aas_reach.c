@@ -915,11 +915,65 @@ int AAS_Reachability_Swim(int area1num, int area2num)
 	return false;
 } //end of the function AAS_Reachability_Swim
 //===========================================================================
+// the height of an area's floor at a horizontal position: the area is convex,
+// so that is the highest of its ground faces' planes there
+//
+// Parameter:				-
+// Returns:					false if the area has no ground
+// Changes Globals:		-
+//===========================================================================
+static int AAS_AreaFloorHeight(int areanum, vec3_t point, float *height)
+{
+	int i, found;
+	float z;
+	aas_area_t *area;
+	aas_face_t *face;
+	aas_plane_t *plane;
+
+	found = false;
+	area = &aasworld.areas[areanum];
+	for (i = 0; i < area->numfaces; i++)
+	{
+		face = &aasworld.faces[abs(aasworld.faceindex[area->firstface + i])];
+		if (!(face->faceflags & FACE_GROUND)) continue;
+		plane = &aasworld.planes[face->planenum];
+		if (fabs(plane->normal[2]) < 0.1) continue;
+		z = (plane->dist - plane->normal[0] * point[0] - plane->normal[1] * point[1]) / plane->normal[2];
+		if (!found || z > *height) *height = z;
+		found = true;
+	} //end for
+	return found;
+} //end of the function AAS_AreaFloorHeight
+//===========================================================================
+// the area a player is in who stands at the given point
+//
+// Parameter:				point	: where he stands
+//							height	: of the floor next to there
+// Returns:					-
+// Changes Globals:		-
+//===========================================================================
+static int AAS_StandingAreaNum(vec3_t point, float height)
+{
+	vec3_t start, end;
+	aas_trace_t trace;
+
+	//a slope as steep as one can stand on rises as fast as it goes forward
+	VectorCopy(point, start);
+	start[2] = height + INSIDEUNITS_WALKEND + 2;
+	VectorCopy(point, end);
+	end[2] = height - INSIDEUNITS_WALKEND - 2;
+	trace = AAS_TraceClientBBox(start, end, PRESENCE_CROUCH, -1);
+	if (trace.startsolid || trace.fraction >= 1) return 0;
+	trace.endpos[2] += 0.125;
+	return AAS_PointAreaNum(trace.endpos);
+} //end of the function AAS_StandingAreaNum
+//===========================================================================
 // Face-adjacent walk reachability: when the edge-based algorithms all fail
 // (common with Q2 BSP where ground face edges at area boundaries may not
 // be shared or coplanar), use direct AAS face adjacency.  Every AAS face
 // stores frontarea/backarea — if two grounded areas share a face and their
-// floors are at similar heights, a walk reachability must exist.
+// floors are at similar heights where they touch, a walk reachability must
+// exist.
 //
 // Parameter:				-
 // Returns:					true if a walk reachability was created
@@ -927,129 +981,169 @@ int AAS_Reachability_Swim(int area1num, int area2num)
 //===========================================================================
 int AAS_Reachability_WalkFaceAdjacent(int area1num, int area2num)
 {
-	int i, j, numverts, faceidx;
-	float zdiff;
-	vec3_t facemid, start, end, dir;
+	int i, j, k, edgenum, faceidx, bestfaceidx;
+	float zdiff, z1, z2, dist, cost, bestcost;
+	float *v1, *v2;
+	vec3_t end1, end2, point, spot, start, end, dir;
 	aas_area_t *a1, *a2;
 	aas_face_t *face;
-	aas_edge_t *edge;
 	aas_lreachability_t *lreach;
+	//the middle of the shared face first
+	static const float fractions[] = {0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9};
 
 	if (!AAS_AreaGrounded(area1num) || !AAS_AreaGrounded(area2num)) return false;
 
 	a1 = &aasworld.areas[area1num];
 	a2 = &aasworld.areas[area2num];
 
-	//use floor level (mins[2]) for height comparison, not center[2]
-	//center[2] can be misleading for areas with tall ceilings
-	zdiff = a2->mins[2] - a1->mins[2]; //positive = area2 higher
+	//horizontal direction from area1 center to area2 center
+	VectorSubtract(a2->center, a1->center, dir);
+	dir[2] = 0;
+	if (VectorNormalize(dir) < 0.1f) return false;
 
-	//find a shared face between the two areas
-	for (i = 0; i < a1->numfaces; i++)
+	//find the spot on a shared face where the floors are closest, and of those
+	//that differ by less than 4 units the one closest to the middle: next to the
+	//end of the face can be a wall.  Neither center[2] nor mins[2] can tell: a
+	//tall ceiling moves the one, and the other is the lowest point of a floor
+	//that slopes.  Next to a ramp both gave links through its side, up to a floor
+	//out of reach.  Down more than a step the middle is best as well: towards an
+	//end there can be next to no floor to land on, as on border's deck.
+	//Whoever goes there has to get out of area1.  From a sliver of a slope to the
+	//floor below it the line between the centers can run along the face: on q2ctf4
+	//bots with the flag walked to and fro on such a link for half a minute
+	bestfaceidx = 0;
+	bestcost = 0;
+	zdiff = 0;
+	VectorClear(start); //make compiler happy
+	VectorClear(end);
+	for (i = 0; i < 2 * a1->numfaces; i++)
 	{
-		faceidx = aasworld.faceindex[a1->firstface + i];
+		//if there is no such spot once more, straight through the faces
+		if (i == a1->numfaces && bestfaceidx) break;
+		faceidx = aasworld.faceindex[a1->firstface + i % a1->numfaces];
 		face = &aasworld.faces[abs(faceidx)];
 		//positive faceindex: normal points into this area, backarea is the neighbor
 		//negative faceindex: normal points away, frontarea is the neighbor
 		if (faceidx > 0) { if (face->backarea != area2num) continue; }
 		else             { if (face->frontarea != area2num) continue; }
+		if (i >= a1->numfaces)
+		{
+			VectorScale(aasworld.planes[face->planenum].normal, faceidx > 0 ? -1 : 1, dir);
+			dir[2] = 0;
+			if (VectorNormalize(dir) < 0.1f) continue;
+		} //end if
 
-		//shared face found — compute its centroid as the boundary point
-		VectorClear(facemid);
-		numverts = 0;
+		//the two vertexes with the largest horizontal distance
+		dist = -1;
 		for (j = 0; j < face->numedges; j++)
 		{
-			edge = &aasworld.edges[abs(aasworld.edgeindex[face->firstedge + j])];
-			VectorAdd(facemid, aasworld.vertexes[edge->v[0]], facemid);
-			numverts++;
+			edgenum = aasworld.edgeindex[face->firstedge + j];
+			v1 = aasworld.vertexes[aasworld.edges[abs(edgenum)].v[edgenum < 0]];
+			for (k = 0; k < j; k++)
+			{
+				edgenum = aasworld.edgeindex[face->firstedge + k];
+				v2 = aasworld.vertexes[aasworld.edges[abs(edgenum)].v[edgenum < 0]];
+				if (Square(v1[0] - v2[0]) + Square(v1[1] - v2[1]) <= dist) continue;
+				dist = Square(v1[0] - v2[0]) + Square(v1[1] - v2[1]);
+				VectorCopy(v1, end1);
+				VectorCopy(v2, end2);
+			} //end for
 		} //end for
-		if (!numverts) continue;
-		VectorScale(facemid, 1.0f / numverts, facemid);
+		if (dist < 0) continue;
 
-		//horizontal direction from area1 center to area2 center
-		VectorSubtract(a2->center, a1->center, dir);
-		dir[2] = 0;
-		if (VectorNormalize(dir) < 0.1f) continue;
-
-		//start inside area1, end inside area2
-		VectorMA(facemid, -INSIDEUNITS_WALKEND, dir, start);
-		VectorMA(facemid,  INSIDEUNITS_WALKEND, dir, end);
-		start[2] = a1->mins[2] + 1;
-		end[2]   = a2->mins[2] + 1;
-
-		//determine travel type based on floor height difference
-		if (zdiff > -aassettings.phys_maxstep && zdiff < aassettings.phys_maxstep)
+		for (j = 0; j < ARRAY_LEN(fractions); j++)
 		{
-			//within step height — walk reachability
+			VectorSubtract(end2, end1, point);
+			VectorMA(end1, fractions[j], point, point);
+			if (!AAS_AreaFloorHeight(area1num, point, &z1)) continue;
+			if (!AAS_AreaFloorHeight(area2num, point, &z2)) continue;
+			cost = z2 - z1 < -aassettings.phys_maxstep ? aassettings.phys_maxstep : fabs(z2 - z1);
+			cost = floor(cost / 4) * ARRAY_LEN(fractions) + j;
+			if (bestfaceidx && cost >= bestcost) continue;
+			VectorMA(point, INSIDEUNITS_WALKEND, dir, spot);
+			if (AAS_StandingAreaNum(spot, z2) == area1num) continue;
+			bestfaceidx = faceidx;
+			bestcost = cost;
+			zdiff = z2 - z1; //positive = area2 higher
+			//start inside area1, end inside area2
+			VectorMA(point, -INSIDEUNITS_WALKEND, dir, start);
+			VectorCopy(spot, end);
+			start[2] = z1 + 1;
+			end[2]   = z2 + 1;
+		} //end for
+	} //end for
+	if (!bestfaceidx) return false;
+
+	//determine travel type based on floor height difference
+	if (zdiff > -aassettings.phys_maxstep && zdiff < aassettings.phys_maxstep)
+	{
+		//within step height — walk reachability
+		lreach = AAS_AllocReachability();
+		if (!lreach) return false;
+		lreach->areanum = area2num;
+		lreach->facenum = 0;
+		lreach->edgenum = abs(bestfaceidx);
+		VectorCopy(start, lreach->start);
+		VectorCopy(end, lreach->end);
+		lreach->traveltype = TRAVEL_WALK;
+		lreach->traveltime = 1;
+		lreach->next = areareachability[area1num];
+		areareachability[area1num] = lreach;
+		reach_walk++;
+		return true;
+	}
+	else if (zdiff > 0 && zdiff < aassettings.phys_maxbarrier)
+	{
+		//area2 higher than step but within barrier height — barrier jump
+		if (!AAS_AreaCrouch(area1num) && !AAS_AreaCrouch(area2num))
+		{
 			lreach = AAS_AllocReachability();
 			if (!lreach) return false;
 			lreach->areanum = area2num;
 			lreach->facenum = 0;
-			lreach->edgenum = abs(faceidx);
+			lreach->edgenum = abs(bestfaceidx);
 			VectorCopy(start, lreach->start);
 			VectorCopy(end, lreach->end);
-			lreach->traveltype = TRAVEL_WALK;
-			lreach->traveltime = 1;
+			lreach->traveltype = TRAVEL_BARRIERJUMP;
+			lreach->traveltime = aassettings.rs_barrierjump;
 			lreach->next = areareachability[area1num];
 			areareachability[area1num] = lreach;
-			reach_walk++;
+			reach_barrier++;
 			return true;
 		}
-		else if (zdiff > 0 && zdiff < aassettings.phys_maxbarrier)
+	}
+	else if (zdiff < 0)
+	{
+		//area2 is lower — walk off ledge
+		float falldist = -zdiff;
+		if (!aassettings.rs_maxfallheight || falldist < aassettings.rs_maxfallheight)
 		{
-			//area2 higher than step but within barrier height — barrier jump
-			if (!AAS_AreaCrouch(area1num) && !AAS_AreaCrouch(area2num))
+			lreach = AAS_AllocReachability();
+			if (!lreach) return false;
+			lreach->areanum = area2num;
+			lreach->facenum = 0;
+			lreach->edgenum = abs(bestfaceidx);
+			VectorCopy(start, lreach->start);
+			VectorCopy(end, lreach->end);
+			lreach->traveltype = TRAVEL_WALKOFFLEDGE;
+			lreach->traveltime = aassettings.rs_startwalkoffledge +
+				falldist * 50 / aassettings.phys_gravity;
+			//fall damage travel time penalties
+			if (!AAS_AreaSwim(area2num) && !AAS_AreaJumpPad(area2num))
 			{
-				lreach = AAS_AllocReachability();
-				if (!lreach) return false;
-				lreach->areanum = area2num;
-				lreach->facenum = 0;
-				lreach->edgenum = abs(faceidx);
-				VectorCopy(start, lreach->start);
-				VectorCopy(end, lreach->end);
-				lreach->traveltype = TRAVEL_BARRIERJUMP;
-				lreach->traveltime = aassettings.rs_barrierjump;
-				lreach->next = areareachability[area1num];
-				areareachability[area1num] = lreach;
-				reach_barrier++;
-				return true;
+				if (AAS_FallDelta(falldist) > aassettings.phys_falldelta5)
+					lreach->traveltime += aassettings.rs_falldamage5;
+				if (AAS_FallDelta(falldist) > aassettings.phys_falldelta10)
+					lreach->traveltime += aassettings.rs_falldamage10;
 			}
+			lreach->next = areareachability[area1num];
+			areareachability[area1num] = lreach;
+			reach_walkoffledge++;
+			return true;
 		}
-		else if (zdiff < 0)
-		{
-			//area2 is lower — walk off ledge
-			float falldist = -zdiff;
-			if (!aassettings.rs_maxfallheight || falldist < aassettings.rs_maxfallheight)
-			{
-				lreach = AAS_AllocReachability();
-				if (!lreach) return false;
-				lreach->areanum = area2num;
-				lreach->facenum = 0;
-				lreach->edgenum = abs(faceidx);
-				VectorCopy(start, lreach->start);
-				VectorCopy(end, lreach->end);
-				lreach->traveltype = TRAVEL_WALKOFFLEDGE;
-				lreach->traveltime = aassettings.rs_startwalkoffledge +
-					falldist * 50 / aassettings.phys_gravity;
-				//fall damage travel time penalties
-				if (!AAS_AreaSwim(area2num) && !AAS_AreaJumpPad(area2num))
-				{
-					if (AAS_FallDelta(falldist) > aassettings.phys_falldelta5)
-						lreach->traveltime += aassettings.rs_falldamage5;
-					if (AAS_FallDelta(falldist) > aassettings.phys_falldelta10)
-						lreach->traveltime += aassettings.rs_falldamage10;
-				}
-				lreach->next = areareachability[area1num];
-				areareachability[area1num] = lreach;
-				reach_walkoffledge++;
-				return true;
-			}
-		}
-		//zdiff > maxbarrier: too high to barrier jump up — no reachability
-		//(reverse direction will be handled as walk-off-ledge)
-		return false;
-	} //end for
-
+	}
+	//zdiff > maxbarrier: too high to barrier jump up — no reachability
+	//(reverse direction will be handled as walk-off-ledge)
 	return false;
 } //end of the function AAS_Reachability_WalkFaceAdjacent
 //===========================================================================
