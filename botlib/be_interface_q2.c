@@ -2783,12 +2783,15 @@ static int Q2BotAI(int client, float thinktime)
      * Q2_ROAM_VIEW_MAXDEVIATION of the direction the bot is walking this
      * frame. Only yaw is touched, so ladder and swimming views (which need
      * pitch) are unaffected; a bot that is not walking keeps looking
-     * around freely. */
+     * around freely. So does one whose movement has set the view itself
+     * (EA_View in BotTravel_RocketJump): it looks down and square to the
+     * jump, which the limit kept it from while it took the last steps. */
     if (bs->enemy < 0) {
         bot_input_t walk;
 
         EA_GetInput(client, thinktime, &walk);
-        if (walk.speed > 0 && (walk.dir[0] != 0 || walk.dir[1] != 0)) {
+        if (walk.speed > 0 && (walk.dir[0] != 0 || walk.dir[1] != 0) &&
+            !VectorCompare(walk.viewangles, bs->ideal_viewangles)) {
             float moveyaw = atan2(walk.dir[1], walk.dir[0]) * 180 / M_PI;
             float diff    = bs->ideal_viewangles[YAW] - moveyaw;
 
