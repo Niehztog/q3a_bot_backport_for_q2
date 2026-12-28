@@ -462,6 +462,53 @@ int AAS_BestReachableArea(vec3_t origin, vec3_t mins, vec3_t maxs, vec3_t goalor
 	return areanum;
 } //end of the function AAS_BestReachableArea
 //===========================================================================
+// Q2: an item in the middle of a trigger_push that throws a player straight up
+// (aerowalk's wind shaft): whoever goes for it is gone before touching it. One
+// at the edge of the trigger can be touched by a player who is still outside
+//
+// Parameter:				-
+// Returns:					-
+// Changes Globals:		-
+//===========================================================================
+int AAS_InsidePushPad(vec3_t origin, vec3_t mins, vec3_t maxs, int areanum)
+{
+	int i, ent, inside;
+	vec3_t areastart, absmins, absmaxs, velocity;
+	aas_link_t *areas, *link;
+	char classname[MAX_EPAIRKEY];
+
+	if (!areanum || !AAS_AreaJumpPad(areanum)) return false;
+	//the trigger_push the item is in
+	for (ent = AAS_NextBSPEntity(0); ent; ent = AAS_NextBSPEntity(ent))
+	{
+		if (!AAS_ValueForBSPEpairKey(ent, "classname", classname, MAX_EPAIRKEY)) continue;
+		if (strcmp(classname, "trigger_push")) continue;
+		if (!AAS_GetJumpPadInfo(ent, areastart, absmins, absmaxs, velocity)) continue;
+		for (i = 0; i < 3; i++)
+		{
+			if (origin[i] + mins[i] > absmaxs[i] || origin[i] + maxs[i] < absmins[i]) break;
+		} //end for
+		if (i == 3) break;
+	} //end for
+	//one that throws to the side can throw a player through the item
+	if (!ent || VectorLengthSquared(velocity) > 1.1 * velocity[2] * fabs(velocity[2])) return false;
+	//a player moves up to 30 units between two frames of the server
+	for (i = 0; i < 3; i++)
+	{
+		absmins[i] = origin[i] + mins[i] - 16;
+		absmaxs[i] = origin[i] + maxs[i] + 16;
+	} //end for
+	areas = AAS_LinkEntityClientBBox(absmins, absmaxs, -1, PRESENCE_NORMAL);
+	inside = true;
+	for (link = areas; link; link = link->next_area)
+	{
+		if (AAS_AreaJumpPad(link->areanum)) continue;
+		if (AAS_AreaGrounded(link->areanum) || AAS_AreaSwim(link->areanum)) inside = false;
+	} //end for
+	AAS_UnlinkFromAreas(areas);
+	return inside;
+} //end of the function AAS_InsidePushPad
+//===========================================================================
 //
 // Parameter:				-
 // Returns:					-

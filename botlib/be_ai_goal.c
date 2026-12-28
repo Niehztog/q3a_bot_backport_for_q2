@@ -533,6 +533,20 @@ void BotInitInfoEntities(void)
 } //end of the function BotInitInfoEntities
 //===========================================================================
 //
+// Parameter:				-
+// Returns:					the area to go to for an item in the level, 0 if there is none
+// Changes Globals:		-
+//===========================================================================
+static int BotItemGoalArea(vec3_t origin, iteminfo_t *iteminfo, vec3_t goalorigin)
+{
+	int areanum;
+
+	areanum = AAS_BestReachableArea(origin, iteminfo->mins, iteminfo->maxs, goalorigin);
+	if (AAS_InsidePushPad(origin, iteminfo->mins, iteminfo->maxs, areanum)) return 0;
+	return areanum;
+} //end of the function BotItemGoalArea
+//===========================================================================
+//
 // Parameter:			-
 // Returns:				-
 // Changes Globals:		-
@@ -658,9 +672,7 @@ void BotInitLevelItems(void)
 		else
 		{
 			//get the item goal area and goal origin
-			li->goalareanum = AAS_BestReachableArea(origin,
-							ic->iteminfo[i].mins, ic->iteminfo[i].maxs,
-							li->goalorigin);
+			li->goalareanum = BotItemGoalArea(origin, &ic->iteminfo[i], li->goalorigin);
 			if (!li->goalareanum)
 			{
 				botimport.Print(PRT_MESSAGE, "%s not reachable for bots at (%1.1f %1.1f %1.1f)\n",
@@ -1127,9 +1139,7 @@ void BotUpdateEntityItems(void)
 					{
 						VectorCopy(entinfo.origin, li->origin);
 						//also update the goal area number
-						li->goalareanum = AAS_BestReachableArea(li->origin,
-										ic->iteminfo[li->iteminfo].mins, ic->iteminfo[li->iteminfo].maxs,
-										li->goalorigin);
+						li->goalareanum = BotItemGoalArea(li->origin, &ic->iteminfo[li->iteminfo], li->goalorigin);
 					} //end if
 					break;
 				} //end else
@@ -1168,9 +1178,7 @@ void BotUpdateEntityItems(void)
 						//update the level item origin
 						VectorCopy(entinfo.origin, li->origin);
 						//also update the goal area number
-						li->goalareanum = AAS_BestReachableArea(li->origin,
-										ic->iteminfo[li->iteminfo].mins, ic->iteminfo[li->iteminfo].maxs,
-										li->goalorigin);
+						li->goalareanum = BotItemGoalArea(li->origin, &ic->iteminfo[li->iteminfo], li->goalorigin);
 					} //end if
 #ifdef DEBUG
 					Log_Write("linked item %s to an entity", ic->iteminfo[li->iteminfo].classname);
