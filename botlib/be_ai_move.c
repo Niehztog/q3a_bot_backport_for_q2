@@ -563,7 +563,10 @@ void BotSetBrushModelTypes(void)
 			modeltypes[modelnum] = MODELTYPE_FUNC_TRAIN;
 		else if (!Q_stricmp(classname, "func_door"))
 			modeltypes[modelnum] = MODELTYPE_FUNC_DOOR;
-		else if (!Q_stricmp(classname, "func_static"))
+		//Q2: func_static is Q3's new name for the func_wall, and what a bot may
+		//do on that it may do on a button, a crate or a rotating door too: go
+		//on with its route from a reachability area
+		else if (!Q_stricmp(classname, "func_static") || model[0] == '*')
 			modeltypes[modelnum] = MODELTYPE_FUNC_STATIC;
 	} //end for
 } //end of the function BotSetBrushModelTypes
