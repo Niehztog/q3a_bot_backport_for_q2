@@ -775,7 +775,7 @@ int BotGetReachabilityToGoal(vec3_t origin, int areanum,
 									  bot_goal_t *goal, int travelflags,
 									  struct bot_avoidspot_s *avoidspots, int numavoidspots, int *flags)
 {
-	int i, t, besttime, bestreachnum, reachnum;
+	int i, t, walk, besttime, droptime, dropwalk, bestreachnum, dropreachnum, dropareanum, reachnum;
 	aas_reachability_t reach;
 
 	//if not in a valid area
@@ -787,7 +787,11 @@ int BotGetReachabilityToGoal(vec3_t origin, int areanum,
 	} //end if
 	//use the routing to find the next area to go to
 	besttime = 0;
+	droptime = 0;
+	dropwalk = 0;
 	bestreachnum = 0;
+	dropreachnum = 0;
+	dropareanum = 0;
 	//
 	for (reachnum = AAS_NextAreaReachability(areanum, 0); reachnum;
 		reachnum = AAS_NextAreaReachability(areanum, reachnum))
@@ -836,7 +840,36 @@ int BotGetReachabilityToGoal(vec3_t origin, int areanum,
 			besttime = t;
 			bestreachnum = reachnum;
 		} //end if
+		//Q2: the closest place to drop down from this area
+		if ((reach.traveltype & TRAVELTYPE_MASK) == TRAVEL_WALKOFFLEDGE)
+		{
+			walk = AAS_AreaTravelTime(areanum, origin, reach.start);
+			if (!dropreachnum || t + walk < droptime + dropwalk)
+			{
+				droptime = t;
+				dropwalk = walk;
+				dropreachnum = reachnum;
+				dropareanum = reach.areanum;
+			} //end if
+		} //end if
 	} //end for
+	//Q2: how far it is to the start of a reachability is not in its travel time,
+	//so bots walk on when the drop from the next area is a little lower.  Drop
+	//down here if that leads into the same area and is quicker, walk included.
+	//On border bots ran down a ramp to its last corner, and slid off the mountain
+	if (dropreachnum && dropreachnum != bestreachnum)
+	{
+		AAS_ReachabilityFromNum(bestreachnum, &reach);
+		walk = AAS_AreaTravelTime(areanum, origin, reach.start);
+		if ((reach.traveltype & TRAVELTYPE_MASK) == TRAVEL_WALK &&
+			droptime + dropwalk < besttime + walk &&
+			AAS_AreaRouteToGoalArea(reach.areanum, reach.end, goal->areanum, travelflags, &t, &reachnum) && reachnum)
+		{
+			AAS_ReachabilityFromNum(reachnum, &reach);
+			if ((reach.traveltype & TRAVELTYPE_MASK) == TRAVEL_WALKOFFLEDGE &&
+				reach.areanum == dropareanum) return dropreachnum;
+		} //end if
+	} //end if
 	//
 	return bestreachnum;
 } //end of the function BotGetReachabilityToGoal
