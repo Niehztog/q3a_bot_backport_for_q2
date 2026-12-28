@@ -59,6 +59,8 @@ extern botlib_import_t botimport;
 #define INSIDEUNITS_WALKEND					5
 #define INSIDEUNITS_WALKSTART				0.1
 #define INSIDEUNITS_WATERJUMP				15
+//Q2: how far off a ladder a bot comes down that walked over the edge at its top
+#define LADDER_FALLDIST						32
 //area flag used for weapon jumping
 #define AREA_WEAPONJUMP						8192	//valid area to weapon jump to
 //number of reachabilities of each type
@@ -708,6 +710,38 @@ static int AAS_FallTime(float falldelta)
 	if (damage > 100) damage = 100;
 	return damage * aassettings.rs_falldamage10 / 10;
 } //end of the function AAS_FallTime
+//===========================================================================
+// Q2: the same for the way down a ladder.  Bots do not climb down from the
+// floor at its top, they walk over the edge, and longfall has ladders of 1800
+// units.
+// A bot that walked over it comes down some way off the ladder: q2ctf1's shafts
+// end in water, with a rim around it that is dry at the foot of the ladder
+//
+// Parameter:			origin		: next to the ladder
+//						normal		: of the ladder
+//						height		: of the floor at the top
+// Returns:				-1 if nobody survives it
+// Changes Globals:		-
+//===========================================================================
+static int AAS_LadderFallTime(vec3_t origin, vec3_t normal, float height)
+{
+	int areanum;
+	vec3_t start, end;
+	aas_trace_t trace;
+
+	VectorMA(origin, LADDER_FALLDIST, normal, end);
+	trace = AAS_TraceClientBBox(origin, end, PRESENCE_CROUCH, -1);
+	if (trace.startsolid) return 0;
+	VectorCopy(trace.endpos, start);
+	VectorCopy(start, end);
+	end[2] -= 8192;
+	trace = AAS_TraceClientBBox(start, end, PRESENCE_CROUCH, -1);
+	if (trace.startsolid) return 0;
+	areanum = AAS_PointAreaNum(trace.endpos);
+	if (AAS_DeadlyFall(areanum, height - trace.endpos[2])) return -1;
+	if (AAS_AreaSwim(areanum) || AAS_AreaJumpPad(areanum) || AAS_AreaTeleporter(areanum)) return 0;
+	return AAS_FallTime(AAS_FallDelta(height - trace.endpos[2]));
+} //end of the function AAS_LadderFallTime
 //===========================================================================
 //
 // Parameter:			-
@@ -2711,7 +2745,7 @@ int AAS_Reachability_Ladder(int area1num, int area2num)
 {
 	int i, j, k, l, edge1num, edge2num, sharededgenum = 0, lowestedgenum = 0;
 	int face1num, face2num, ladderface1num = 0, ladderface2num = 0;
-	int ladderface1vertical, ladderface2vertical, firstv;
+	int ladderface1vertical, ladderface2vertical, firstv, falltime;
 	float face1area, face2area, bestface1area = -9999, bestface2area = -9999;
 	float phys_jumpvel, maxjumpheight;
 	vec3_t area1point, area2point, v1, v2, up = {0, 0, 1};
@@ -2877,6 +2911,10 @@ int AAS_Reachability_Ladder(int area1num, int area2num)
 			areareachability[area1num] = lreach;
 			//
 			reach_ladder++;
+			//
+			VectorAdd(area1point, plane1->normal, start);
+			falltime = AAS_LadderFallTime(start, plane1->normal, (area1point[2] + area2point[2]) * 0.5);
+			if (falltime < 0) return true;
 			//create a new reachability link
 			lreach = AAS_AllocReachability();
 			if (!lreach) return false;
@@ -2886,7 +2924,7 @@ int AAS_Reachability_Ladder(int area1num, int area2num)
 			VectorCopy(area2point, lreach->start);
 			VectorCopy(area1point, lreach->end);
 			lreach->traveltype = TRAVEL_WALKOFFLEDGE;
-			lreach->traveltime = 10;
+			lreach->traveltime = 10 + falltime;
 			lreach->next = areareachability[area2num];
 			areareachability[area2num] = lreach;
 			//
