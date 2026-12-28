@@ -2339,6 +2339,22 @@ float AAS_ClosestEdgePoints(vec3_t v1, vec3_t v2, vec3_t v3, vec3_t v4,
 	return bestdist;
 } //end of the function AAS_ClosestEdgePoints
 //===========================================================================
+// Q2: true for somebody who stands in lava or slime at the given origin.  It can
+// be less deep than the 24 units up to the origin, as in demondm6's trenches
+//
+// Parameter:				-
+// Returns:					-
+// Changes Globals:		-
+//===========================================================================
+static int AAS_FeetInLava(vec3_t origin)
+{
+	vec3_t feet;
+
+	VectorCopy(origin, feet);
+	feet[2] -= 22;
+	return (AAS_PointContents(feet) & (CONTENTS_LAVA|CONTENTS_SLIME)) != 0;
+} //end of the function AAS_FeetInLava
+//===========================================================================
 // creates possible jump reachabilities between the areas
 //
 // The two closest points on the ground of the areas are calculated
@@ -2481,7 +2497,7 @@ int AAS_Reachability_Jump(int area1num, int area2num)
 			if (DotProduct(plane->normal, up) >= 0.7)
 			{
 				// if no lava or slime below
-				if (!(AAS_PointContents(trace.endpos) & (CONTENTS_LAVA|CONTENTS_SLIME)))
+				if (!AAS_FeetInLava(trace.endpos))
 				{
 					if (teststart[2] - trace.endpos[2] <= aassettings.phys_maxbarrier)
 						return false;
@@ -2504,7 +2520,7 @@ int AAS_Reachability_Jump(int area1num, int area2num)
 			if (DotProduct(plane->normal, up) >= 0.7)
 			{
 				// if no lava or slime below
-				if (!(AAS_PointContents(trace.endpos) & (CONTENTS_LAVA|CONTENTS_SLIME)))
+				if (!AAS_FeetInLava(trace.endpos))
 				{
 					if (teststart[2] - trace.endpos[2] <= aassettings.phys_maxbarrier)
 						return false;
