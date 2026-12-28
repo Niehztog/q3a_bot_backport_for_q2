@@ -4063,6 +4063,13 @@ void BotMoveToGoal(bot_moveresult_t *result, int movestate, bot_goal_t *goal, in
 #endif //DEBUG
 		} //end if
 	} //end else
+	//Q2: the way to a lift, a bobbing platform or a teleporter asks for the swim
+	//view without saying which. A player only swims up or down by looking there
+	if ((result->flags & MOVERESULT_SWIMVIEW) && VectorLengthSquared(result->movedir) > 0 &&
+		!VectorLengthSquared(result->ideal_viewangles))
+	{
+		Vector2Angles(result->movedir, result->ideal_viewangles);
+	} //end if
 	//FIXME: is it right to do this here?
 	if (result->blocked) ms->reachability_time -= 10 * ms->thinktime;
 	//copy the last origin
