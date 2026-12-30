@@ -4650,6 +4650,7 @@ BotCheckConsoleMessages
 */
 void BotCheckConsoleMessages(bot_state_t *bs) {
 	char botname[MAX_NETNAME], message[MAX_MESSAGE_SIZE], netname[MAX_NETNAME], *ptr;
+	char text[MAX_MESSAGE_SIZE];
 	float chat_reply;
 	int context, handle;
 	bot_consolemessage_t m;
@@ -4678,7 +4679,11 @@ void BotCheckConsoleMessages(bot_state_t *bs) {
 		trap_UnifyWhiteSpaces(ptr);
 		//replace synonyms in the right context
 		context = BotSynonymContext(bs);
-		trap_BotReplaceSynonyms(ptr, context);
+		//in a buffer of its own: longer words make the text grow, and there is
+		//less than MAX_MESSAGE_SIZE left behind the netname
+		Q_strncpyz(text, ptr, sizeof(text));
+		trap_BotReplaceSynonyms(text, context);
+		Q_strncpyz(ptr, text, sizeof(m.message) - (ptr - m.message));
 		//if there's no match
 		if (!BotMatchMessage(bs, m.message)) {
 			//if it is a chat message

@@ -54,8 +54,8 @@ typedef struct bot_consolemessage_s
 //match variable
 typedef struct bot_matchvariable_s
 {
-	char offset;
-	int length;
+	int offset;		//int, not char: a message up to MAX_MESSAGE_SIZE long
+	int length;		//reaches offsets past a signed char's 127
 } bot_matchvariable_t;
 //returned to AI when a match is found
 typedef struct bot_match_s

@@ -949,6 +949,14 @@ static void Q3BSPModelMinsMaxsOrigin(int modelnum, vec3_t angles,
  * gets it as team chat. */
 #define Q2_EC "\x19"    /* Q3's EC, the name marker of chat lines */
 
+/* game_q2/bl_redirgi.c joins a forwarded command's arguments into
+ * commandline[150]; a reply that echoes a long chat line overruns it and the
+ * globals behind it (modelindexes[]), and the game crashes when it next reads
+ * one. Keep what the bot says within that buffer before it crosses over.
+ * Gladiator's botlib stays inside it on its own, its MAX_MESSAGE_SIZE being
+ * 150, so this only re-imposes that bound. */
+#define Q2_MAX_COMMANDLINE 150
+
 const char *Q2_ClientNetname(int client);
 
 static void Q2BotTell(int client, int to, const char *text)
@@ -963,7 +971,9 @@ static void Q2BotTell(int client, int to, const char *text)
         BotQueueConsoleMessage(bs->cs, CMS_CHAT, msg);
     }
     else {
-        q2import.BotClientCommand(client, "say_team", (char *)text, NULL);
+        char line[Q2_MAX_COMMANDLINE];
+        Q_strncpyz(line, text, sizeof(line));
+        q2import.BotClientCommand(client, "say_team", line, NULL);
     }
 }
 
@@ -1004,8 +1014,11 @@ static void Q3BotClientCommand_Adapter(int client, char *command)
         Q2BotTell(client, to, text);
         return;
     }
-    if (args)
+    if (args) {
+        if (strlen(args) >= Q2_MAX_COMMANDLINE)
+            args[Q2_MAX_COMMANDLINE - 1] = '\0';
         q2import.BotClientCommand(client, cmdbuf, args, NULL);
+    }
     else
         q2import.BotClientCommand(client, cmdbuf, NULL);
 }
